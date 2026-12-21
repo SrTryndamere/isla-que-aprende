@@ -1,8 +1,9 @@
 """
-Isla que aprende - Día 5
-Mapa 10x10 + hambre y sed + recompensas + Q-learning.
-El agente ya no se mueve al azar: tiene un "cerebro" (tabla Q) que aprende
-de los puntos que recibe.
+Isla que aprende - Día 6
+Mapa 10x10 + hambre y sed + recompensas + Q-learning + guardar lo aprendido.
+Si existe cerebro_q.json (lo crea entrenar.py), el agente arranca ya
+entrenado. Si no, aprende desde cero en directo. Al cerrar con Esc se
+guarda lo que haya aprendido.
 
 Leyenda del mapa:
   ~  mar (no se puede pisar)
@@ -13,6 +14,8 @@ Leyenda del mapa:
 Ejecutar:  python isla.py      (Esc o cerrar la ventana para salir)
 """
 import sys
+import os
+import json
 import random
 import pygame
 
@@ -65,6 +68,11 @@ EPSILON_MINIMO = 0.05 # nunca deja de explorar del todo
 DECAIMIENTO = 0.995   # tras cada partida, epsilon se multiplica por esto
 NIVELES = 4           # el hambre y la sed se ven en 4 niveles, no de 0 a 100
 
+# Una partida acaba al morir o al llegar a este tope (si no, un agente
+# entrenado no moriría nunca y la partida no terminaría)
+MAX_PASOS_PARTIDA = 2000
+ARCHIVO_CEREBRO = "cerebro_q.json"
+
 
 # ---------------------------------------------------------------------------
 # LÓGICA (sin Pygame: así luego se puede entrenar sin dibujar)
@@ -108,8 +116,12 @@ class Agente:
         self.x, self.y = self.isla.casilla_aleatoria()
         self.hambre = 0
         self.sed = 0
+        self.pasos = 0
         self.vivo = True
         self.causa_muerte = None
+
+    def partida_acabada(self):
+        return not self.vivo or self.pasos >= MAX_PASOS_PARTIDA
 
     def mover(self, accion):
         """Intenta moverse. Si la casilla destino es mar, se queda quieto.
@@ -133,6 +145,7 @@ class Agente:
         comprobar si muere. Devuelve lo que ha pasado: None, "comer",
         "beber" o "muerte". (El día 4 las recompensas saldrán de aquí.)"""
         self.mover(accion)
+        self.pasos += 1
 
         self.hambre += SUBIDA_HAMBRE
         self.sed += SUBIDA_SED
@@ -212,6 +225,36 @@ class CerebroQ:
         """Cada partida explora un poco menos."""
         self.epsilon = max(EPSILON_MINIMO, self.epsilon * DECAIMIENTO)
 
+    def guardar(self, ruta=ARCHIVO_CEREBRO):
+        """JSON no admite tuplas como clave: (3, 4, 0, 1) -> "3,4,0,1"."""
+        datos = {
+            "epsilon": self.epsilon,
+            "q": {",".join(map(str, e)): v for e, v in self.q.items()},
+        }
+        with open(ruta, "w", encoding="utf-8") as f:
+            json.dump(datos, f)
+
+    def cargar(self, ruta=ARCHIVO_CEREBRO):
+        with open(ruta, encoding="utf-8") as f:
+            datos = json.load(f)
+        self.epsilon = datos["epsilon"]
+        self.q = {tuple(map(int, k.split(","))): v for k, v in datos["q"].items()}
+
+
+def un_paso(agente, cerebro):
+    """Un paso completo: percibir, decidir, actuar y aprender.
+    Lo usan tanto la ventana (isla.py) como el entrenamiento rápido
+    (entrenar.py), así no hay dos versiones de lo mismo."""
+    estado = agente.estado()
+    accion = cerebro.elegir(estado)
+    evento = agente.paso(accion)
+    r = recompensa(evento)
+    # Solo morir es un final de verdad. Llegar al tope es cortar la partida
+    # por tiempo: el agente seguía vivo y tenía futuro, así que sí se cuenta.
+    cerebro.aprender(estado, accion, r, agente.estado(),
+                     terminado=(evento == "muerte"))
+    return evento, r
+
 
 # ---------------------------------------------------------------------------
 # DIBUJO
@@ -277,9 +320,11 @@ def dibujar_barra(pantalla, fuente, isla, agente, partida, pasos, record,
     y0 = isla.alto * TAM
     pygame.draw.rect(pantalla, FONDO, (0, y0, isla.ancho * TAM, ALTO_BARRA))
 
-    texto = f"Día 5  |  Partida: {partida}  |  Pasos: {pasos}  |  Récord: {record}"
+    texto = f"Día 6  |  Partida: {partida}  |  Pasos: {pasos}  |  Récord: {record}"
     if not agente.vivo:
         texto += f"  |  Muerto de {agente.causa_muerte}"
+    elif agente.partida_acabada():
+        texto += "  |  ¡Sobrevive!"
     pantalla.blit(fuente.render(texto, True, TEXTO), (10, y0 + 8))
 
     texto = (f"Puntos: {puntos}  |  Récord de puntos: {record_puntos}  |  "
@@ -297,12 +342,18 @@ def main():
     isla.imprimir()  # versión consola
     agente = Agente(isla)
     cerebro = CerebroQ()
+    if os.path.exists(ARCHIVO_CEREBRO):
+        cerebro.cargar()
+        print(f"Cerebro cargado: {len(cerebro.q)} estados, "
+              f"explora {cerebro.epsilon:.0%}")
+    else:
+        print("No hay cerebro guardado: aprende desde cero")
     partida, pasos, record = 1, 0, 0
     puntos, record_puntos = 0, None
 
     pygame.init()
     pantalla = pygame.display.set_mode((isla.ancho * TAM, isla.alto * TAM + ALTO_BARRA))
-    pygame.display.set_caption("Isla que aprende - Día 5")
+    pygame.display.set_caption("Isla que aprende - Día 6")
     fuente = pygame.font.SysFont(None, 26)
     reloj = pygame.time.Clock()
     ms_por_paso = 1000 // PASOS_POR_SEGUNDO
@@ -312,28 +363,26 @@ def main():
         for evento in pygame.event.get():
             if evento.type == pygame.QUIT or (
                     evento.type == pygame.KEYDOWN and evento.key == pygame.K_ESCAPE):
+                cerebro.guardar()
+                print(f"Guardado en {ARCHIVO_CEREBRO}")
                 pygame.quit()
                 sys.exit()
 
         ahora = pygame.time.get_ticks()
-        if agente.vivo:
+        if not agente.partida_acabada():
             # Un paso del agente cada ms_por_paso milisegundos
             if ahora - ultimo_paso >= ms_por_paso:
-                estado = agente.estado()
-                accion = cerebro.elegir(estado)
-                evento = agente.paso(accion)
-                r = recompensa(evento)
-                cerebro.aprender(estado, accion, r, agente.estado(),
-                                 terminado=(evento == "muerte"))
+                evento, r = un_paso(agente, cerebro)
                 puntos += r
-                pasos += 1
-                if evento == "muerte":
+                pasos = agente.pasos
+                if agente.partida_acabada():
                     record = max(record, pasos)
                     if record_puntos is None or puntos > record_puntos:
                         record_puntos = puntos
+                    final = (f"muerto de {agente.causa_muerte}"
+                             if not agente.vivo else "sobrevive")
                     print(f"Partida {partida}: {pasos} pasos, {puntos} puntos "
-                          f"(muerto de {agente.causa_muerte}), "
-                          f"explora {cerebro.epsilon:.0%}")
+                          f"({final}), explora {cerebro.epsilon:.0%}")
                     cerebro.fin_de_partida()
                 ultimo_paso = ahora
         elif ahora - ultimo_paso >= PAUSA_AL_MORIR_MS:
