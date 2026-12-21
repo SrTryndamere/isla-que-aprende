@@ -1,7 +1,8 @@
 """
-Isla que aprende - Día 3
-Mapa 10x10 + agente al azar + hambre y sed. Si una llega al máximo, muere
-y empieza una partida nueva.
+Isla que aprende - Día 4
+Mapa 10x10 + agente al azar + hambre y sed + recompensas.
+Cada paso da puntos según lo que ha pasado. Todavía no se usan para
+aprender: eso llega el día 5.
 
 Leyenda del mapa:
   ~  mar (no se puede pisar)
@@ -48,6 +49,12 @@ SUBIDA_HAMBRE = 1     # cuánto sube el hambre en cada paso
 SUBIDA_SED = 2        # la sed sube más rápido que el hambre
 LO_QUE_QUITA_COMER = 50
 LO_QUE_QUITA_BEBER = 60
+
+# Recompensas: lo que el agente "siente" en cada paso (juega con ellas el día 8)
+RECOMPENSA_VIVO = 1       # por cada paso que sigue vivo
+RECOMPENSA_COMER = 10
+RECOMPENSA_BEBER = 10
+RECOMPENSA_MUERTE = -100
 
 
 # ---------------------------------------------------------------------------
@@ -133,11 +140,22 @@ class Agente:
         return evento
 
 
+def recompensa(evento):
+    """Traduce lo que ha pasado en un paso a un número."""
+    if evento == "muerte":
+        return RECOMPENSA_MUERTE
+    if evento == "comer":
+        return RECOMPENSA_VIVO + RECOMPENSA_COMER
+    if evento == "beber":
+        return RECOMPENSA_VIVO + RECOMPENSA_BEBER
+    return RECOMPENSA_VIVO
+
+
 # ---------------------------------------------------------------------------
 # DIBUJO
 # ---------------------------------------------------------------------------
 TAM = 60            # píxeles por casilla
-ALTO_BARRA = 70     # zona de texto y barras de abajo
+ALTO_BARRA = 100    # zona de texto y barras de abajo
 
 COLORES = {
     MAR:    (36, 99, 166),
@@ -192,18 +210,22 @@ def dibujar_necesidad(pantalla, fuente, x, y, nombre, valor, maximo, color):
     pygame.draw.rect(pantalla, TEXTO, (bx, y + 2, ancho, alto), 1)
 
 
-def dibujar_barra(pantalla, fuente, isla, agente, partida, pasos, record):
+def dibujar_barra(pantalla, fuente, isla, agente, partida, pasos, record,
+                  puntos, record_puntos):
     y0 = isla.alto * TAM
     pygame.draw.rect(pantalla, FONDO, (0, y0, isla.ancho * TAM, ALTO_BARRA))
 
-    texto = f"Día 3  |  Partida: {partida}  |  Pasos: {pasos}  |  Récord: {record}"
+    texto = f"Día 4  |  Partida: {partida}  |  Pasos: {pasos}  |  Récord: {record}"
     if not agente.vivo:
         texto += f"  |  Muerto de {agente.causa_muerte}"
     pantalla.blit(fuente.render(texto, True, TEXTO), (10, y0 + 8))
 
-    dibujar_necesidad(pantalla, fuente, 10, y0 + 40, "Hambre",
+    texto = f"Puntos: {puntos}  |  Récord de puntos: {record_puntos}"
+    pantalla.blit(fuente.render(texto, True, TEXTO), (10, y0 + 38))
+
+    dibujar_necesidad(pantalla, fuente, 10, y0 + 70, "Hambre",
                       agente.hambre, HAMBRE_MAX, COLOR_HAMBRE)
-    dibujar_necesidad(pantalla, fuente, 300, y0 + 40, "Sed",
+    dibujar_necesidad(pantalla, fuente, 300, y0 + 70, "Sed",
                       agente.sed, SED_MAX, COLOR_SED)
 
 
@@ -212,10 +234,11 @@ def main():
     isla.imprimir()  # versión consola
     agente = Agente(isla)
     partida, pasos, record = 1, 0, 0
+    puntos, record_puntos = 0, None
 
     pygame.init()
     pantalla = pygame.display.set_mode((isla.ancho * TAM, isla.alto * TAM + ALTO_BARRA))
-    pygame.display.set_caption("Isla que aprende - Día 3")
+    pygame.display.set_caption("Isla que aprende - Día 4")
     fuente = pygame.font.SysFont(None, 26)
     reloj = pygame.time.Clock()
     ms_por_paso = 1000 // PASOS_POR_SEGUNDO
@@ -233,23 +256,29 @@ def main():
             # Un paso del agente cada ms_por_paso milisegundos
             if ahora - ultimo_paso >= ms_por_paso:
                 accion = random.choice(list(ACCIONES))
-                if agente.paso(accion) == "muerte":
-                    record = max(record, pasos + 1)
-                    print(f"Partida {partida}: {pasos + 1} pasos "
-                          f"(muerto de {agente.causa_muerte})")
+                evento = agente.paso(accion)
+                puntos += recompensa(evento)
                 pasos += 1
+                if evento == "muerte":
+                    record = max(record, pasos)
+                    if record_puntos is None or puntos > record_puntos:
+                        record_puntos = puntos
+                    print(f"Partida {partida}: {pasos} pasos, {puntos} puntos "
+                          f"(muerto de {agente.causa_muerte})")
                 ultimo_paso = ahora
         elif ahora - ultimo_paso >= PAUSA_AL_MORIR_MS:
             # Ha pasado la pausa: partida nueva
             agente.reiniciar()
             partida += 1
             pasos = 0
+            puntos = 0
             ultimo_paso = ahora
 
         pantalla.fill(FONDO)
         dibujar_isla(pantalla, isla)
         dibujar_agente(pantalla, agente)
-        dibujar_barra(pantalla, fuente, isla, agente, partida, pasos, record)
+        dibujar_barra(pantalla, fuente, isla, agente, partida, pasos, record,
+                      puntos, record_puntos if record_puntos is not None else 0)
         pygame.display.flip()
         reloj.tick(30)
 
