@@ -22,8 +22,8 @@ from pathlib import Path
 
 CARPETA = Path(__file__).parent      # así funciona desde cualquier carpeta
 
-# Las 4 acciones, en el mismo orden que la v1: la columna i de la tabla Q
-ACCIONES = [(0, -1), (0, 1), (-1, 0), (1, 0)]      # arriba, abajo, izquierda, derecha
+# Las 5 acciones, en el mismo orden que la v1: la columna i de la tabla Q
+ACCIONES = [(0, -1), (0, 1), (-1, 0), (1, 0), (0, 0)]      # arriba, abajo, izquierda, derecha, sentarse
 
 # Las reglas se guardan junto al cerebro, para que la página use exactamente
 # las mismas con las que ha aprendido.
@@ -38,11 +38,11 @@ REGLAS = {
 RECOMPENSA_VIVO = 1
 RECOMPENSA_MUERTE = -100
 
-PARTIDAS = 30_000
-MAX_PASOS = 8_000            # 2.000 pasos de la v1 x 4
+PARTIDAS = 100_000
+MAX_PASOS = 3_000            # 2.000 pasos de la v1 x 4
 BLOQUE = 1_000               # cada cuántas partidas informa
 
-GAMMA = 0.99
+GAMMA = 0.97
 EPSILON_INICIAL, EPSILON_MINIMO, DECAIMIENTO = 1.0, 0.05, 0.999
 # α baja en línea recta durante el entrenamiento: al principio aprende rápido y
 # al final apenas retoca. Con α fijo, una mala racha borraba lo ya aprendido.
@@ -82,12 +82,12 @@ def jugar(isla, q, salida, epsilon, alfa):
     for pasos in range(1, MAX_PASOS + 1):
         # Decidir (ε-greedy); si hay empate, al azar entre las mejores
         if azar() < epsilon:
-            accion = int(azar() * 4)
+            accion = int(azar() * len(ACCIONES))
         else:
             mejor = max(valores)
             accion = valores.index(mejor)
             if valores.count(mejor) > 1:
-                accion = random.choice([a for a in range(4) if valores[a] == mejor])
+                accion = random.choice([a for a in range(len(ACCIONES)) if valores[a] == mejor])
 
         # Actuar
         casilla = destino[casilla][accion]
@@ -133,7 +133,7 @@ def main():
 
     isla = Isla(json.loads((CARPETA / "mapa.json").read_text(encoding="utf-8")))
     n = REGLAS["niveles"]
-    q = [[[[0.0] * 4 for _ in range(n)] for _ in range(n)] for _ in isla.casillas]
+    q = [[[[0.0] * len(ACCIONES) for _ in range(n)] for _ in range(n)] for _ in isla.casillas]
     print(f"{len(isla.casillas)} casillas, {len(isla.casillas) * n * n} estados. "
           f"Entrenando {PARTIDAS} partidas...")
 

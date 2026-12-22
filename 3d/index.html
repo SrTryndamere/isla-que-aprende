@@ -509,10 +509,13 @@ addEventListener('keydown', (e) => {
 // AGENTE: el cuerpo. Un muñeco con los pies en y = 0 que mira hacia +Z.
 // ---------------------------------------------------------------------------
 const cuerpo = new THREE.Group();
+const piernas = [];
 {
   const piel = material('#e8b48a'), camisa = material('#ff7a1a'), pantalon = material('#2f3e63'), pelo = material('#4a2c1a');
   for (const lado of [-1, 1]) {
-    cuerpo.add(pieza(new THREE.CylinderGeometry(0.02, 0.018, 0.12, 6), pantalon, lado * 0.028, 0.06, 0));
+    const pierna = pieza(new THREE.CylinderGeometry(0.02, 0.018, 0.12, 6), pantalon, lado * 0.028, 0.06, 0);
+    piernas.push(pierna);
+    cuerpo.add(pierna);
     const brazo = pieza(new THREE.CylinderGeometry(0.015, 0.013, 0.12, 6), piel, lado * 0.068, 0.165, 0);
     brazo.rotation.z = lado * 0.25;
     cuerpo.add(brazo);
@@ -549,7 +552,7 @@ function alturaPies(x, y) {
 // AGENTE: las reglas y el cerebro. Las mismas que en entrenar3d.py; los
 // números vienen dentro de cerebro3d.json. Aquí ya no aprende, solo actúa.
 // ---------------------------------------------------------------------------
-const ACCIONES = [[0, -1], [0, 1], [-1, 0], [1, 0]];     // arriba, abajo, izquierda, derecha
+const ACCIONES = [[0, -1], [0, 1], [-1, 0], [1, 0], [0, 0]];     // arriba, abajo, izquierda, derecha
 const VELOCIDADES = [1, 2, 4, 8, 16, 60, 300];           // pasos por segundo
 const PAUSA_AL_MORIR = 2.5;                              // segundos
 let velocidad = 2, pausado = false, seguir = false;
@@ -575,15 +578,16 @@ class Agente {
     return Math.min(n - 1, Math.floor(v * n / this.reglas.maximo));
   }
   elegir() {
-    if (Math.random() < this.epsilon) return Math.floor(Math.random() * 4);
-    const v = this.q[`${this.x},${this.y},${this.nivel(this.hambre)},${this.nivel(this.sed)}`] || [0, 0, 0, 0];
-    const mejores = [0, 1, 2, 3].filter((a) => v[a] === Math.max(...v));
+    if (Math.random() < this.epsilon) return Math.floor(Math.random() * ACCIONES.length);
+    const v = this.q[`${this.x},${this.y},${this.nivel(this.hambre)},${this.nivel(this.sed)}`] || [0, 0, 0, 0, 0];
+    const mejores = [0, 1, 2, 3, 4].filter((a) => v[a] === Math.max(...v));
     return mejores[Math.floor(Math.random() * mejores.length)];
   }
   paso(accion = this.elegir()) {
     const R = this.reglas, [dx, dy] = ACCIONES[accion];
     this.antes = [this.x, this.y];
-    this.dir = [dx, dy];
+    this.sentado = accion === 4;
+    if (!this.sentado) this.dir = [dx, dy];
     if (!'~#'.includes(this.mapa[this.y + dy][this.x + dx])) { this.x += dx; this.y += dy; }
     this.pasos++;
     this.hambre += R.sube_hambre;
@@ -636,6 +640,7 @@ addEventListener('keydown', (e) => {
   else if (tecla === ' ') { pausado = !pausado; e.preventDefault(); }
   else if (tecla === 'f') seguir = !seguir;
   else if (tecla === 'm') descargarMapa();
+  else if (tecla === 's' && agente) agente.paso(4);         // sentarlo a mano, para probar
 });
 
 function moverAgente(dt) {
@@ -659,6 +664,13 @@ function moverAgente(dt) {
   cuerpo.rotation.y += Math.atan2(Math.sin(giro), Math.cos(giro)) * Math.min(1, dt * 12);
   cuerpo.rotation.x = agente.muerte ? -Math.PI / 2 : 0;    // muerto: tumbado
   if (agente.muerte) cuerpo.position.y += 0.12;
+
+  const sentado = agente.sentado && !agente.muerte;
+  if (sentado) cuerpo.position.y -= 0.12;                  // baja el cuerpo
+  for (const p of piernas) {
+    p.rotation.x = sentado ? -Math.PI / 2 : 0;             // piernas hacia delante
+    p.position.set(p.position.x, sentado ? 0.11 : 0.06, sentado ? 0.07 : 0);
+  }
 
   $('texto').textContent = agente.muerte
     ? `Vida ${agente.vida}: muere de ${agente.muerte} tras ${agente.pasos} pasos`
