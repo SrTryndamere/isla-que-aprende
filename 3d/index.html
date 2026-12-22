@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Isla que aprende 3D</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #a9d3e0; }
+  canvas { display: block; }
+  #ayuda { position: fixed; left: 16px; top: 12px; color: #17323d;
+           font: 14px/1.5 system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<div id="ayuda">Arrastra para girar. Rueda para acercarte. C muestra las casillas.</div>
+
+<!-- De dónde se descarga Three.js (hace falta internet) -->
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+} }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// ---------------------------------------------------------------------------
+// MAPA: el de isla.py, que aquí solo marca la forma de la isla y dónde están
+// la comida y el agua. El agente se moverá por casillas más pequeñas.
+// ---------------------------------------------------------------------------
+const MAPA = [
+  '~~~~~~~~~~',
+  '~~....C.~~',
+  '~...A....~',
+  '~.C......~',
+  '~.....C..~',
+  '~..A.....~',
+  '~......A.~',
+  '~.C......~',
+  '~~...C..~~',
+  '~~~~~~~~~~',
+];
+const N = MAPA.length;
+const SUB = 4;               // cada casilla de la v1 se parte en SUB x SUB
+const MAR = '~', COMIDA = 'C', AGUA = 'A';
+
+const tipo = (x, y) => (MAPA[y] && MAPA[y][x]) || MAR;   // fuera del mapa: mar
+const casillas = (t) => {
+  const lista = [];
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++)
+    if (tipo(x, y) === t) lista.push([x, y]);
+  return lista;
+};
+
+// La casilla (x, y) del mapa pasa a (X, Z) en 3D, con el centro de la isla en
+// el origen. En Three.js la altura es el eje Y.
+const aMundo = (c) => c - (N - 1) / 2;
+
+// Azar con semilla: la isla sale igual cada vez que abres la página
+let semilla = 7;
+function azar() {
+  semilla = (semilla * 16807) % 2147483647;
+  return semilla / 2147483647;
+}
+
+// ---------------------------------------------------------------------------
+// RELIEVE: qué altura tiene cada punto (x, y pueden llevar decimales)
+// ---------------------------------------------------------------------------
+const ALTURA_MONTE = 2.5;
+const suave = (t) => t * t * (3 - 2 * t);
+const tramo = (v, a, b) => suave(THREE.MathUtils.clamp((v - a) / (b - a), 0, 1));
+
+// Ruido suave: números al azar en una rejilla, mezclados entre sí
+const alAzar = (a, b) => {
+  const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+  return v - Math.floor(v);
+};
+function ruido(x, y) {
+  const x0 = Math.floor(x), y0 = Math.floor(y), u = suave(x - x0), v = suave(y - y0);
+  return (alAzar(x0, y0) * (1 - u) + alAzar(x0 + 1, y0) * u) * (1 - v)
+       + (alAzar(x0, y0 + 1) * (1 - u) + alAzar(x0 + 1, y0 + 1) * u) * v;   // de 0 a 1
+}
+
+// 1 en el centro de una casilla de tierra, 0 en el de una de mar, y una
+// transición suave en medio. La orilla cae justo entre las dos.
+function cuantaTierra(px, py) {
+  // Desplazar un poco el punto ondula la costa, para que no salga cuadrada
+  const x = px + 0.17 * Math.sin(py * 2.1 + 0.6) + 0.08 * Math.sin(py * 4.7);
+  const y = py + 0.17 * Math.sin(px * 1.9 + 2.0) + 0.08 * Math.sin(px * 5.3);
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const u = suave(x - x0), v = suave(y - y0);
+  const t = (a, b) => (tipo(a, b) === MAR ? 0 : 1);
+  return (t(x0, y0) * (1 - u) + t(x0 + 1, y0) * u) * (1 - v)
+       + (t(x0, y0 + 1) * (1 - u) + t(x0 + 1, y0 + 1) * u) * v;
+}
+
+function alturaBase(x, y) {
+  const tierra = cuantaTierra(x, y);
+  const d2 = (x - 4.6) ** 2 + (y - 4.4) ** 2;          // distancia² a la cima
+  const monte = ALTURA_MONTE * Math.exp(-d2 / 3.6);
+  // Ruido grande para las lomas y pequeño para las rocas del monte
+  const ondas = 0.22 * (ruido(x * 1.3, y * 1.3) - 0.4);
+  const riscos = 0.34 * (ruido(x * 3.1 + 9, y * 3.1) - 0.5) * Math.min(1, monte);
+  return -0.9 + tierra * (1.22 + monte + ondas + riscos);   // el mar está en 0
+}
+
+const CHARCAS = casillas(AGUA).map(([x, y]) => ({ x, y, nivel: alturaBase(x, y) }));
+
+// CUEVA: un túnel que entra en el monte. s = distancia a la cima en la
+// dirección de la entrada; w = desvío hacia los lados.
+const CUEVA = { x: 4.6, y: 4.4, dx: 0.447, dy: 0.894, fondo: 0.75, boca: 1.62, fin: 2.5, medio: 0.25 };
+CUEVA.suelo = alturaBase(CUEVA.x + CUEVA.dx * CUEVA.fin, CUEVA.y + CUEVA.dy * CUEVA.fin);
+const enCueva = (x, y) => ({
+  s: (x - CUEVA.x) * CUEVA.dx + (y - CUEVA.y) * CUEVA.dy,
+  w: (y - CUEVA.y) * CUEVA.dx - (x - CUEVA.x) * CUEVA.dy,
+});
+const deCueva = (s, w) => [CUEVA.x + CUEVA.dx * s - CUEVA.dy * w, CUEVA.y + CUEVA.dy * s + CUEVA.dx * w];
+
+function altura(x, y) {
+  let h = alturaBase(x, y);
+  for (const c of CHARCAS) {
+    // Alrededor de cada charca aplana el terreno y cava un hoyo
+    const d = Math.hypot(x - c.x, y - c.y);
+    const llano = 1 - tramo(d, 0.42, 0.82), hoyo = 0.22 * (1 - tramo(d, 0.15, 0.42));
+    h = h * (1 - llano) + (c.nivel + 0.04 - hoyo) * llano;
+  }
+  // Excava el túnel: solo baja el terreno, nunca lo sube
+  const { s, w } = enCueva(x, y);
+  const hueco = (1 - tramo(Math.abs(w), CUEVA.medio, CUEVA.medio + 0.09))
+    * tramo(s, CUEVA.fondo - 0.08, CUEVA.fondo) * (1 - tramo(s, CUEVA.fin - 0.2, CUEVA.fin + 0.2));
+  if (h > CUEVA.suelo) h += (CUEVA.suelo - h) * hueco;
+  return h;
+}
+
+// ---------------------------------------------------------------------------
+// ESCENA, LUZ Y CÁMARA
+// ---------------------------------------------------------------------------
+const escena = new THREE.Scene();
+escena.background = new THREE.Color('#a9d3e0');
+
+const render = new THREE.WebGLRenderer({ antialias: true });
+render.setPixelRatio(Math.min(devicePixelRatio, 2));
+render.shadowMap.enabled = true;
+document.body.appendChild(render.domElement);
+
+escena.add(new THREE.HemisphereLight('#dff1ff', '#8a7a55', 1.5));   // cielo y suelo
+const sol = new THREE.DirectionalLight('#fff0d0', 2.8);
+sol.position.set(-7, 10, 5);
+sol.castShadow = true;
+sol.shadow.mapSize.set(2048, 2048);
+sol.shadow.normalBias = 0.03;
+Object.assign(sol.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, far: 30 });
+escena.add(sol);
+
+const camara = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+camara.position.set(9, 10.5, 14.5);
+
+// Cámara de diorama: gira 360° alrededor de la montaña con inclinación fija
+const control = new OrbitControls(camara, render.domElement);
+control.target.set(0, -0.6, 0);
+control.minPolarAngle = control.maxPolarAngle = THREE.MathUtils.degToRad(57);
+control.enablePan = false;
+control.minDistance = 5;
+control.maxDistance = 28;
+control.enableDamping = true;
+control.autoRotate = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+control.autoRotateSpeed = 0.6;
+control.addEventListener('start', () => { control.autoRotate = false; });
+
+const material = (color) => new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.95 });
+
+function pieza(geometria, mat, x, y, z) {
+  const m = new THREE.Mesh(geometria, mat);
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  return m;
+}
+
+// ---------------------------------------------------------------------------
+// TERRENO: una malla de triángulos; a cada vértice se le pone su altura
+// ---------------------------------------------------------------------------
+const RADIO_MAR = 6.6;
+
+function colorSuelo(c, h, x, y) {
+  const mancha = ruido(x * 2.2 + 5, y * 2.2);
+  if (h < 0.2 + mancha * 0.12) c.set('#dcc48d');               // playa
+  else if (h < 0.8) c.set('#86a84f').lerp(new THREE.Color('#6d9444'), mancha);   // hierba
+  else if (h < 1.45 + mancha * 0.25) c.set('#557f3f');          // monte verde
+  else if (h < 2.45) c.set('#857c70').lerp(new THREE.Color('#6f675d'), mancha);  // roca
+  else c.set('#bdb8ae');                                        // cima
+  c.offsetHSL(0, 0, (azar() - 0.5) * 0.03);
+}
+
+function crearTerreno() {
+  const lado = 12, trozos = 170;
+  const plano = new THREE.PlaneGeometry(lado, lado, trozos, trozos).rotateX(-Math.PI / 2);
+  // Quita los triángulos de las esquinas, que se saldrían del mar
+  const pos = plano.attributes.position, dentro = [];
+  for (let i = 0; i < plano.index.count; i += 3) {
+    const t = [0, 1, 2].map((k) => plano.index.getX(i + k));
+    if (t.every((v) => Math.hypot(pos.getX(v), pos.getZ(v)) < RADIO_MAR - 0.3)) dentro.push(...t);
+  }
+  plano.setIndex(dentro);
+  const p = plano.attributes.position;
+  const paso = lado / trozos;
+  for (let i = 0; i < p.count; i++) {
+    // Mover un poco cada vértice rompe la cuadrícula y da aspecto low-poly
+    const X = p.getX(i) + (azar() - 0.5) * paso * 0.6;
+    const Z = p.getZ(i) + (azar() - 0.5) * paso * 0.6;
+    p.setXYZ(i, X, altura(X - aMundo(0), Z - aMundo(0)), Z);
+  }
+
+  // Triángulos sueltos, para poder pintar cada uno de un color según su altura
+  const geo = plano.toNonIndexed();
+  geo.computeVertexNormals();
+  const q = geo.attributes.position, colores = [];
+  const c = new THREE.Color();
+  const n = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3();
+  for (let i = 0; i < q.count; i += 3) {
+    a.fromBufferAttribute(q, i); b.fromBufferAttribute(q, i + 1); d.fromBufferAttribute(q, i + 2);
+    const h = (a.y + b.y + d.y) / 3 + (azar() - 0.5) * 0.07;
+    const mx = (a.x + b.x + d.x) / 3 - aMundo(0), my = (a.z + b.z + d.z) / 3 - aMundo(0);
+    colorSuelo(c, h, mx, my);
+    const { s, w } = enCueva(mx, my);
+    if (Math.abs(w) < CUEVA.medio + 0.1 && s > CUEVA.fondo - 0.1 && s < CUEVA.fin) {
+      c.set('#a08d6c');                                         // senda de tierra
+      c.multiplyScalar(0.12 + 0.88 * tramo(s, CUEVA.fondo + 0.3, CUEVA.boca + 0.15));  // y oscuridad dentro
+    }
+    for (let k = 0; k < 3; k++) colores.push(c.r, c.g, c.b);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colores, 3));
+  const malla = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    vertexColors: true, flatShading: true, roughness: 1 }));
+  malla.castShadow = malla.receiveShadow = true;
+  return malla;
+}
+escena.add(crearTerreno());
+
+// El techo de la cueva: el trozo de ladera que había antes de excavar. Un mapa
+// de alturas solo tiene una altura por punto, así que el techo va aparte.
+function crearTecho() {
+  const largo = 16, ancho = 12, W = CUEVA.medio + 0.2;
+  const puntos = [], colores = [], c = new THREE.Color();
+  const v = (i, j) => {
+    const s = CUEVA.fondo - 0.2 + (i / largo) * (CUEVA.boca - CUEVA.fondo + 0.2);
+    const w = -W + (j / ancho) * 2 * W;
+    const [x, y] = deCueva(s, w);
+    return [aMundo(x), alturaBase(x, y) + 0.05 * Math.cos((w / W) * Math.PI / 2) - 0.02, aMundo(y)];
+  };
+  for (let i = 0; i < largo; i++) for (let j = 0; j < ancho; j++)
+    for (const t of [[v(i, j), v(i, j + 1), v(i + 1, j)], [v(i + 1, j), v(i, j + 1), v(i + 1, j + 1)]]) {
+      const [X, h, Z] = t[0];
+      colorSuelo(c, h, X - aMundo(0), Z - aMundo(0));
+      for (const p of t) { puntos.push(...p); colores.push(c.r, c.g, c.b); }
+    }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(puntos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(colores, 3));
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
+    vertexColors: true, flatShading: true, roughness: 1, side: THREE.DoubleSide }));
+  m.castShadow = m.receiveShadow = true;
+  return m;
+}
+escena.add(crearTecho());
+
+// Rocas en arco alrededor de la boca
+for (let i = 0; i <= 12; i++) {
+  const ang = (i / 12) * Math.PI;
+  const w = Math.cos(ang) * (CUEVA.medio + 0.08);
+  const [x, y] = deCueva(CUEVA.boca + 0.02 + azar() * 0.05, w);
+  const [tx, ty] = deCueva(CUEVA.boca, 0);
+  const alto = alturaBase(tx, ty) - CUEVA.suelo;
+  const r = pieza(new THREE.DodecahedronGeometry(0.085 + azar() * 0.05), material(i % 2 ? '#7d756a' : '#6c655c'),
+    aMundo(x), CUEVA.suelo + Math.sin(ang) * alto, aMundo(y));
+  r.rotation.set(azar() * 3, azar() * 3, azar() * 3);
+  escena.add(r);
+}
+
+// El mar es un disco semitransparente sobre un fondo de arena, como una maqueta
+const mar = new THREE.Mesh(
+  new THREE.CylinderGeometry(RADIO_MAR, RADIO_MAR, 0.85, 72),
+  new THREE.MeshStandardMaterial({ color: '#35a0c8', transparent: true, opacity: 0.8, roughness: 0.25 }));
+mar.position.y = -0.425;
+mar.receiveShadow = true;
+escena.add(mar);
+escena.add(pieza(new THREE.CylinderGeometry(RADIO_MAR, RADIO_MAR - 0.25, 0.5, 72), material('#8a6643'), 0, -1.1, 0));
+escena.add(pieza(new THREE.CylinderGeometry(RADIO_MAR - 0.05, RADIO_MAR - 0.05, 0.04, 72), material('#2c7f9e'), 0, -0.83, 0));
+
+// ---------------------------------------------------------------------------
+// COMIDA Y AGUA DULCE: justo en sus casillas del mapa
+// ---------------------------------------------------------------------------
+const M = {
+  arbusto: material('#3f8a45'), fruta: material('#d8322f'), piedra: material('#8f897f'),
+};
+
+for (const c of CHARCAS) {
+  const X = aMundo(c.x), Z = aMundo(c.y);
+  const agua = new THREE.Mesh(new THREE.CircleGeometry(0.4, 20).rotateX(-Math.PI / 2),
+    new THREE.MeshStandardMaterial({ color: '#6fd3ee', roughness: 0.15 }));
+  agua.position.set(X, c.nivel - 0.03, Z);
+  agua.receiveShadow = true;
+  escena.add(agua);
+  for (let i = 0; i < 15; i++) {
+    const ang = (i / 15) * Math.PI * 2 + azar() * 0.3;
+    const r = pieza(new THREE.DodecahedronGeometry(0.045 + azar() * 0.035), M.piedra,
+      X + Math.cos(ang) * 0.42, c.nivel + 0.04, Z + Math.sin(ang) * 0.42);
+    r.rotation.set(azar() * 3, azar() * 3, 0);
+    escena.add(r);
+  }
+}
+
+for (const [x, y] of casillas(COMIDA)) {
+  const grupo = new THREE.Group();
+  // Tres matas en las esquinas: el centro queda libre para el agente
+  for (const [dx, dy, t] of [[-0.2, -0.16, 0.15], [0.2, -0.13, 0.13], [-0.02, 0.23, 0.12]]) {
+    const h = altura(x + dx, y + dy);
+    const mata = pieza(new THREE.IcosahedronGeometry(t, 0), M.arbusto, dx, h + t * 0.6, dy);
+    mata.rotation.y = azar() * 6;
+    grupo.add(mata);
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2 + azar() * 0.6, sube = 0.35 + azar() * 0.4;
+      grupo.add(pieza(new THREE.IcosahedronGeometry(0.034, 1), M.fruta,
+        dx + Math.cos(ang) * t * 0.85, h + t * (0.6 + sube), dy + Math.sin(ang) * t * 0.85));
+    }
+  }
+  grupo.position.set(aMundo(x), 0, aMundo(y));
+  escena.add(grupo);
+}
+
+// ---------------------------------------------------------------------------
+// VEGETACIÓN. Cada planta se modela una vez y se repite cientos de veces con
+// InstancedMesh: la tarjeta gráfica las dibuja todas de golpe.
+// ---------------------------------------------------------------------------
+function pintada(geo, color) {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  const c = new THREE.Color(color), n = g.attributes.position.count, datos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) c.toArray(datos, i * 3);
+  g.setAttribute('color', new THREE.BufferAttribute(datos, 3));
+  g.deleteAttribute('uv');
+  return g;
+}
+
+const MODELOS = {
+  pino: () => [
+    pintada(new THREE.CylinderGeometry(0.022, 0.034, 0.18, 6).translate(0, 0.07, 0), '#6b4a30'),
+    ...[0, 1, 2, 3].map((i) => pintada(
+      new THREE.ConeGeometry(0.17 - i * 0.034, 0.21, 8).rotateY(i).translate(0, 0.22 + i * 0.115, 0), i % 2 ? '#33704a' : '#2c6341')),
+  ],
+  arbol: () => [
+    pintada(new THREE.CylinderGeometry(0.022, 0.036, 0.3, 6).translate(0, 0.13, 0), '#735338'),
+    ...[[0, 0.38, 0, 0.16], [0.1, 0.32, 0.04, 0.11], [-0.09, 0.33, -0.05, 0.12], [0.01, 0.31, 0.1, 0.1]].map(([x, y, z, r], i) =>
+      pintada(new THREE.IcosahedronGeometry(r, 1).rotateY(i).translate(x, y, z), i % 2 ? '#5b8f3d' : '#4d8036')),
+  ],
+  palmera: () => [
+    ...[0, 1, 2, 3].map((i) => pintada(new THREE.CylinderGeometry(0.02, 0.028, 0.15, 6)
+      .rotateZ(-0.05 * i).translate(0.09 * (i / 4) ** 2, 0.07 + i * 0.135, 0), '#8a6a45')),
+    ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => pintada(new THREE.ConeGeometry(0.045, 0.32, 4).scale(1, 1, 0.25)
+      .translate(0, 0.16, 0).rotateZ(-1.8).rotateY((i / 8) * Math.PI * 2).translate(0.07, 0.56, 0), i % 2 ? '#5a9a48' : '#4b873d')),
+  ],
+  mata: () => [[0, 0.05, 0, 0.08], [0.07, 0.035, 0.03, 0.055], [-0.05, 0.035, 0.05, 0.05]].map(([x, y, z, r]) =>
+    pintada(new THREE.IcosahedronGeometry(r, 0).translate(x, y, z), '#5d8c40')),
+  hierba: () => [0, 1, 2, 3, 4].map((i) => pintada(new THREE.ConeGeometry(0.009, 0.085, 3)
+    .translate(0, 0.04, 0).rotateZ(0.35).rotateY(i * 1.26), i % 2 ? '#a3bd5c' : '#7fa348')),
+  flor: () => [
+    pintada(new THREE.CylinderGeometry(0.004, 0.004, 0.07, 3).translate(0, 0.035, 0), '#6f9a45'),
+    pintada(new THREE.IcosahedronGeometry(0.019, 0).translate(0, 0.075, 0), '#ffffff'),
+  ],
+  roca: () => [pintada(new THREE.DodecahedronGeometry(0.1).scale(1, 0.75, 1), '#857d72')],
+};
+const plantas = Object.fromEntries(Object.keys(MODELOS).map((k) => [k, []]));
+const OBSTACULOS = [];       // lo que el agente tendrá que rodear
+
+const lejosDeTodo = (x, y, d) =>
+  !CHARCAS.some((c) => Math.hypot(x - c.x, y - c.y) < 0.5 + d) &&
+  !casillas(COMIDA).some(([cx, cy]) => Math.hypot(x - cx, y - cy) < 0.4 + d);
+const enSenda = (x, y, d) => {
+  const { s, w } = enCueva(x, y);
+  return Math.abs(w) < CUEVA.medio + 0.2 + d && s > CUEVA.fondo - 0.3 && s < CUEVA.fin + 0.4;
+};
+
+// Prueba miles de puntos al azar y en cada uno decide qué puede crecer
+for (let i = 0; i < 5200; i++) {
+  const x = 0.4 + azar() * 8.2, y = 0.4 + azar() * 8.2, h = altura(x, y), suerte = azar();
+  if (h < 0.12 || enSenda(x, y, 0)) continue;
+  const bosque = tramo(ruido(x * 0.9 + 3, y * 0.9 + 8), 0.3, 0.7);   // zonas de bosque y claros
+  let que = null;
+  if (h < 0.27) que = suerte < 0.1 ? 'palmera' : suerte < 0.17 ? 'hierba' : null;
+  else if (h < 1.6) {
+    if (suerte < 0.02 + 0.3 * bosque) que = h > 0.75 ? 'pino' : (azar() < 0.65 ? 'arbol' : 'pino');
+    else if (suerte < 0.42) que = azar() < 0.3 ? 'mata' : 'hierba';
+    else if (suerte < 0.9) que = azar() < 0.13 ? 'flor' : 'hierba';
+  } else que = suerte < 0.09 ? 'roca' : suerte < 0.13 ? 'mata' : null;
+  if (!que) continue;
+  const bloquea = que === 'pino' || que === 'arbol' || que === 'palmera' || que === 'roca';
+  if (!lejosDeTodo(x, y, bloquea ? 0.12 : 0)) continue;
+  if (bloquea) {
+    if (OBSTACULOS.some((o) => Math.hypot(x - o[0], y - o[1]) < 0.3)) continue;   // que no se amontonen
+    OBSTACULOS.push([x, y]);
+  }
+  plantas[que].push([x, y, h]);
+}
+
+for (const [nombre, sitios] of Object.entries(plantas)) {
+  const malla = new THREE.InstancedMesh(mergeGeometries(MODELOS[nombre]()),
+    new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95 }), sitios.length);
+  const o = new THREE.Object3D(), c = new THREE.Color();
+  const petalos = ['#f4d35e', '#f7f3ea', '#d9779b', '#9c86d6'];
+  sitios.forEach(([x, y, h], i) => {
+    o.position.set(aMundo(x), h - 0.01, aMundo(y));
+    o.rotation.y = azar() * Math.PI * 2;
+    o.scale.setScalar(0.75 + azar() * 0.55);
+    o.updateMatrix();
+    malla.setMatrixAt(i, o.matrix);
+    if (nombre === 'flor') c.set(petalos[Math.floor(azar() * 4)]);
+    else c.setScalar(0.85 + azar() * 0.3);                      // cada planta, un tono
+    malla.setColorAt(i, c);
+  });
+  malla.castShadow = nombre !== 'hierba' && nombre !== 'flor';
+  malla.receiveShadow = true;
+  escena.add(malla);
+}
+
+// ---------------------------------------------------------------------------
+// CASILLAS DEL AGENTE: 40 x 40. Cada una guarda qué hay en ella:
+//   ~ mar   . suelo   C comida   A agua   # no se puede pasar   R refugio
+// ---------------------------------------------------------------------------
+const FINA = N * SUB;
+const aMapa = (i) => (i + 0.5) / SUB - 0.5;       // centro de la casilla fina i
+const casillasFinas = [];
+for (let j = 0; j < FINA; j++) {
+  casillasFinas.push([]);
+  for (let i = 0; i < FINA; i++) {
+    const x = aMapa(i), y = aMapa(j), m = 0.5 / SUB, { s, w } = enCueva(x, y);
+    const hs = [[0, 0], [-m, -m], [m, -m], [-m, m], [m, m]].map(([a, b]) => altura(x + a, y + b));
+    let t = '.';
+    if (hs[0] < 0.04) t = MAR;
+    else if (CHARCAS.some((c) => Math.hypot(x - c.x, y - c.y) < 0.42)) t = AGUA;
+    else if (casillas(COMIDA).some(([a, b]) => Math.hypot(x - a, y - b) < 0.3)) t = COMIDA;
+    else if (Math.abs(w) < CUEVA.medio && s > CUEVA.fondo + 0.05 && s < CUEVA.boca) t = 'R';
+    else if (Math.max(...hs) - Math.min(...hs) > 0.55) t = '#';                       // pared
+    else if (OBSTACULOS.some(([a, b]) => Math.abs(a - x) < m && Math.abs(b - y) < m)) t = '#';
+    casillasFinas[j].push(t);
+  }
+}
+// Cierra los rincones a los que no se puede llegar andando desde la cueva
+const vistas = new Set(), cola = [];
+casillasFinas.forEach((f, j) => f.forEach((t, i) => {
+  if (t === 'R' && !cola.length) { cola.push([i, j]); vistas.add(j * FINA + i); }
+}));
+while (cola.length) {
+  const [i, j] = cola.pop();
+  for (const [a, b] of [[i + 1, j], [i - 1, j], [i, j + 1], [i, j - 1]]) {
+    if (vistas.has(b * FINA + a) || '~#'.includes(casillasFinas[b][a])) continue;
+    vistas.add(b * FINA + a); cola.push([a, b]);
+  }
+}
+casillasFinas.forEach((f, j) => f.forEach((t, i) => {
+  if (t !== MAR && !vistas.has(j * FINA + i)) f[i] = '#';
+}));
+window.mapaFino = casillasFinas.map((f) => f.join(''));   // para verlo desde la consola
+
+function crearCuadricula() {
+  const puntos = [], colores = [], m = 0.46 / SUB, c = new THREE.Color();
+  const color = { '.': '#14262b', C: '#c21f1c', A: '#0b5fa8', R: '#ffb52e' };
+  casillasFinas.forEach((fila, j) => fila.forEach((t, i) => {
+    if (!color[t]) return;
+    const x = aMapa(i), y = aMapa(j), e = [[-m, -m], [m, -m], [m, m], [-m, m]];
+    c.set(color[t]);
+    e.forEach((a, k) => {
+      for (const [dx, dy] of [a, e[(k + 1) % 4]]) {
+        puntos.push(aMundo(x + dx), altura(x + dx, y + dy) + (t === AGUA ? 0.2 : 0.03), aMundo(y + dy));
+        colores.push(c.r, c.g, c.b);
+      }
+    });
+  }));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(puntos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(colores, 3));
+  const lineas = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true }));
+  lineas.visible = false;
+  return lineas;
+}
+const cuadricula = crearCuadricula();
+escena.add(cuadricula);
+addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey) cuadricula.visible = !cuadricula.visible;
+});
+
+// ---------------------------------------------------------------------------
+function ajustar() {
+  camara.aspect = innerWidth / innerHeight;
+  // En pantallas estrechas abre el ángulo para que quepa la isla entera
+  camara.fov = camara.aspect < 1 ? Math.min(75, 35 / camara.aspect) : 35;
+  camara.updateProjectionMatrix();
+  render.setSize(innerWidth, innerHeight);
+}
+addEventListener('resize', ajustar);
+ajustar();
+
+// Comprobación: ninguna casilla de tierra bajo el agua y ninguna de mar fuera
+for (let y = 0; y < N; y++) for (let x = 0; x < N; x++)
+  if ((tipo(x, y) !== MAR) !== (altura(x, y) > 0.05)) console.error(`Casilla (${x}, ${y}) mal: altura ${altura(x, y)}`);
+
+render.setAnimationLoop(() => {
+  control.update();
+  render.render(escena, camara);
+});
+</script>
+</body>
+</html>
