@@ -1,9 +1,15 @@
 """
-Isla que aprende - Día 6
-Mapa 10x10 + hambre y sed + recompensas + Q-learning + guardar lo aprendido.
-Si existe cerebro_q.json (lo crea entrenar.py), el agente arranca ya
-entrenado. Si no, aprende desde cero en directo. Al cerrar con Esc se
-guarda lo que haya aprendido.
+Isla que aprende - Día 9
+Un agente aprende a sobrevivir con Q-learning, visto en directo.
+
+  python isla.py            carga el cerebro entrenado (cerebro_q.json)
+  python isla.py --nuevo    aprende desde cero, para ver cómo aprende
+                            (no toca el cerebro guardado)
+
+Teclas:
+  +  /  -    acelerar / frenar
+  Espacio    entrenar a tope sin dibujar / volver a verlo
+  Esc        salir
 
 Leyenda del mapa:
   ~  mar (no se puede pisar)
@@ -260,7 +266,7 @@ def un_paso(agente, cerebro):
 # DIBUJO
 # ---------------------------------------------------------------------------
 TAM = 60            # píxeles por casilla
-ALTO_BARRA = 100    # zona de texto y barras de abajo
+ALTO_BARRA = 128    # zona de texto y barras de abajo
 
 COLORES = {
     MAR:    (36, 99, 166),
@@ -277,7 +283,11 @@ COLOR_MUERTO = (120, 120, 120)
 COLOR_HAMBRE = (220, 120, 40)
 COLOR_SED = (70, 160, 230)
 
-PASOS_POR_SEGUNDO = 30    # máximo 30 (un paso por fotograma)
+VELOCIDADES = [1, 2, 5, 10, 30, 60, 120, 300, 1000]   # pasos por segundo
+VELOCIDAD_INICIAL = 3     # posición en la lista: 10 pasos por segundo
+FPS = 60
+MS_TURBO = 14             # cuánto entrena entre fotograma y fotograma
+VENTANA_MEDIA = 50        # partidas para la media (como en grafica.py)
 PAUSA_AL_MORIR_MS = 800   # para que veas dónde ha muerto
 
 
@@ -315,20 +325,20 @@ def dibujar_necesidad(pantalla, fuente, x, y, nombre, valor, maximo, color):
     pygame.draw.rect(pantalla, TEXTO, (bx, y + 2, ancho, alto), 1)
 
 
-def dibujar_barra(pantalla, fuente, isla, agente, partida, pasos, record,
-                  puntos, record_puntos, cerebro):
+def dibujar_barra(pantalla, fuente, isla, agente, partida, record, cerebro,
+                  media, velocidad):
     y0 = isla.alto * TAM
     pygame.draw.rect(pantalla, FONDO, (0, y0, isla.ancho * TAM, ALTO_BARRA))
 
-    texto = f"Día 6  |  Partida: {partida}  |  Pasos: {pasos}  |  Récord: {record}"
+    texto = f"Partida: {partida}  |  Pasos: {agente.pasos}  |  Récord: {record}"
     if not agente.vivo:
         texto += f"  |  Muerto de {agente.causa_muerte}"
     elif agente.partida_acabada():
         texto += "  |  ¡Sobrevive!"
     pantalla.blit(fuente.render(texto, True, TEXTO), (10, y0 + 8))
 
-    texto = (f"Puntos: {puntos}  |  Récord de puntos: {record_puntos}  |  "
-             f"Explora: {cerebro.epsilon:.0%}  |  Estados: {len(cerebro.q)}")
+    texto = (f"Velocidad: {velocidad}/s  |  Explora: {cerebro.epsilon:.0%}  |  "
+             f"Media de {VENTANA_MEDIA}: {media:.0f}")
     pantalla.blit(fuente.render(texto, True, TEXTO), (10, y0 + 38))
 
     dibujar_necesidad(pantalla, fuente, 10, y0 + 70, "Hambre",
@@ -336,71 +346,117 @@ def dibujar_barra(pantalla, fuente, isla, agente, partida, pasos, record,
     dibujar_necesidad(pantalla, fuente, 300, y0 + 70, "Sed",
                       agente.sed, SED_MAX, COLOR_SED)
 
+    ayuda = "+ / -  velocidad     Espacio  entrenar a tope     Esc  salir"
+    pantalla.blit(fuente.render(ayuda, True, (140, 140, 145)), (10, y0 + 100))
+
+
+def dibujar_turbo(pantalla, fuente, partida, record, cerebro, media):
+    """Lo que se ve mientras entrena a tope: solo números, sin isla."""
+    pantalla.fill(FONDO)
+    lineas = ["Entrenando a toda velocidad...", "",
+              f"Partida: {partida}",
+              f"Media de las últimas {VENTANA_MEDIA}: {media:.0f} pasos",
+              f"Récord: {record} pasos",
+              f"Explora: {cerebro.epsilon:.0%}", "",
+              "Espacio para volver a ver la isla"]
+    for n, linea in enumerate(lineas):
+        pantalla.blit(fuente.render(linea, True, TEXTO), (150, 180 + n * 34))
+
 
 def main():
+    nuevo = "--nuevo" in sys.argv
     isla = Isla()
-    isla.imprimir()  # versión consola
     agente = Agente(isla)
     cerebro = CerebroQ()
-    if os.path.exists(ARCHIVO_CEREBRO):
+    if nuevo:
+        print("Cerebro nuevo: aprende desde cero (no se guardará)")
+    elif os.path.exists(ARCHIVO_CEREBRO):
         cerebro.cargar()
         print(f"Cerebro cargado: {len(cerebro.q)} estados, "
               f"explora {cerebro.epsilon:.0%}")
     else:
         print("No hay cerebro guardado: aprende desde cero")
-    partida, pasos, record = 1, 0, 0
-    puntos, record_puntos = 0, None
+
+    partida, record = 1, 0
+    ultimas = []              # pasos de las últimas partidas, para la media
+    indice = VELOCIDAD_INICIAL
+    turbo = False
+    pendientes = 0.0          # pasos que tocan y aún no se han dado
+    pausa = 0                 # ms que faltan para empezar otra partida
 
     pygame.init()
     pantalla = pygame.display.set_mode((isla.ancho * TAM, isla.alto * TAM + ALTO_BARRA))
-    pygame.display.set_caption("Isla que aprende - Día 6")
+    pygame.display.set_caption("Isla que aprende")
     fuente = pygame.font.SysFont(None, 26)
     reloj = pygame.time.Clock()
-    ms_por_paso = 1000 // PASOS_POR_SEGUNDO
-    ultimo_paso = pygame.time.get_ticks()
+
+    def avanzar():
+        """Un paso. Si la partida ya había acabado, empieza otra.
+        Devuelve True si la partida acaba en este paso."""
+        nonlocal partida, record
+        if agente.partida_acabada():
+            agente.reiniciar()
+            partida += 1
+        un_paso(agente, cerebro)
+        if not agente.partida_acabada():
+            return False
+        record = max(record, agente.pasos)
+        ultimas.append(agente.pasos)
+        del ultimas[:-VENTANA_MEDIA]
+        final = f"muerto de {agente.causa_muerte}" if not agente.vivo else "sobrevive"
+        print(f"Partida {partida}: {agente.pasos} pasos ({final}), "
+              f"explora {cerebro.epsilon:.0%}")
+        cerebro.fin_de_partida()
+        return True
 
     while True:
+        # El tope de 100 ms evita un acelerón si la ventana se queda parada
+        ms = min(reloj.tick(FPS), 100)
+
         for evento in pygame.event.get():
             if evento.type == pygame.QUIT or (
                     evento.type == pygame.KEYDOWN and evento.key == pygame.K_ESCAPE):
-                cerebro.guardar()
-                print(f"Guardado en {ARCHIVO_CEREBRO}")
+                if not nuevo:
+                    cerebro.guardar()
+                    print(f"Guardado en {ARCHIVO_CEREBRO}")
                 pygame.quit()
                 sys.exit()
+            if evento.type == pygame.KEYDOWN:
+                if evento.unicode == "+":
+                    indice = min(indice + 1, len(VELOCIDADES) - 1)
+                elif evento.unicode == "-":
+                    indice = max(indice - 1, 0)
+                elif evento.key == pygame.K_SPACE:
+                    turbo = not turbo
+                    pendientes, pausa = 0.0, 0
 
-        ahora = pygame.time.get_ticks()
-        if not agente.partida_acabada():
-            # Un paso del agente cada ms_por_paso milisegundos
-            if ahora - ultimo_paso >= ms_por_paso:
-                evento, r = un_paso(agente, cerebro)
-                puntos += r
-                pasos = agente.pasos
-                if agente.partida_acabada():
-                    record = max(record, pasos)
-                    if record_puntos is None or puntos > record_puntos:
-                        record_puntos = puntos
-                    final = (f"muerto de {agente.causa_muerte}"
-                             if not agente.vivo else "sobrevive")
-                    print(f"Partida {partida}: {pasos} pasos, {puntos} puntos "
-                          f"({final}), explora {cerebro.epsilon:.0%}")
-                    cerebro.fin_de_partida()
-                ultimo_paso = ahora
-        elif ahora - ultimo_paso >= PAUSA_AL_MORIR_MS:
-            # Ha pasado la pausa: partida nueva
-            agente.reiniciar()
-            partida += 1
-            pasos = 0
-            puntos = 0
-            ultimo_paso = ahora
+        velocidad = VELOCIDADES[indice]
+        if turbo:
+            # Todos los pasos que quepan en MS_TURBO milisegundos
+            fin = pygame.time.get_ticks() + MS_TURBO
+            while pygame.time.get_ticks() < fin:
+                avanzar()
+        elif pausa > 0:
+            pausa -= ms
+        else:
+            # A 300 pasos/s y 60 fotogramas/s tocan 5 pasos por fotograma;
+            # a 1 paso/s, uno cada 60. Por eso se van acumulando.
+            pendientes += velocidad * ms / 1000
+            while pendientes >= 1:
+                pendientes -= 1
+                if avanzar() and velocidad <= 30:
+                    pausa, pendientes = PAUSA_AL_MORIR_MS, 0.0
 
-        pantalla.fill(FONDO)
-        dibujar_isla(pantalla, isla)
-        dibujar_agente(pantalla, agente)
-        dibujar_barra(pantalla, fuente, isla, agente, partida, pasos, record,
-                      puntos, record_puntos if record_puntos is not None else 0,
-                      cerebro)
+        media = sum(ultimas) / len(ultimas) if ultimas else 0
+        if turbo:
+            dibujar_turbo(pantalla, fuente, partida, record, cerebro, media)
+        else:
+            pantalla.fill(FONDO)
+            dibujar_isla(pantalla, isla)
+            dibujar_agente(pantalla, agente)
+            dibujar_barra(pantalla, fuente, isla, agente, partida, record,
+                          cerebro, media, velocidad)
         pygame.display.flip()
-        reloj.tick(30)
 
 
 if __name__ == "__main__":
