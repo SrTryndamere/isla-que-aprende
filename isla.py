@@ -56,13 +56,13 @@ LO_QUE_QUITA_BEBER = 60
 
 # Recompensas: lo que el agente "siente" en cada paso (juega con ellas el día 8)
 RECOMPENSA_VIVO = 1       # por cada paso que sigue vivo
-RECOMPENSA_COMER = 10
-RECOMPENSA_BEBER = 10
+RECOMPENSA_COMER = 0
+RECOMPENSA_BEBER = 0
 RECOMPENSA_MUERTE = -100
 
 # Q-learning (los ajustarás el día 8)
 ALFA = 0.1            # cuánto se fía de lo nuevo frente a lo que ya sabía
-GAMMA = 0.95          # cuánto le importa el futuro (0 = solo el ahora)
+GAMMA = 0.99          # cuánto le importa el futuro (0 = solo el ahora)
 EPSILON_INICIAL = 1.0 # al principio explora el 100 % de las veces
 EPSILON_MINIMO = 0.05 # nunca deja de explorar del todo
 DECAIMIENTO = 0.995   # tras cada partida, epsilon se multiplica por esto
