@@ -7,12 +7,27 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #a9d3e0; }
   canvas { display: block; }
-  #ayuda { position: fixed; left: 16px; top: 12px; color: #17323d;
+  #ayuda { position: fixed; left: 16px; top: 12px; color: #17323d; padding: 6px 10px;
+           border-radius: 8px; background: #ffffff8c;
            font: 14px/1.5 system-ui, sans-serif; }
+  #panel { position: fixed; left: 16px; bottom: 16px; width: 230px; padding: 12px 14px;
+           border-radius: 8px; background: #17323dd9; color: #f2f6f4;
+           font: 14px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+  #panel .fila { display: grid; grid-template-columns: 62px 1fr; align-items: center; margin-top: 6px; }
+  #panel .barra { height: 10px; border-radius: 5px; background: #ffffff2e; overflow: hidden; }
+  #panel .barra div { height: 100%; width: 0; }
+  #hambre { background: #ee9a4d; }
+  #sed { background: #5cb8ee; }
 </style>
 </head>
 <body>
-<div id="ayuda">Arrastra para girar. Rueda para acercarte. C muestra las casillas.</div>
+<div id="ayuda">Arrastra para girar. Rueda para acercarte.<br>
++ y − cambian la velocidad. Espacio pausa. F sigue al agente. C muestra las casillas.</div>
+<div id="panel">
+  <div id="texto">Cargando el cerebro…</div>
+  <div class="fila"><span>Hambre</span><div class="barra"><div id="hambre"></div></div></div>
+  <div class="fila"><span>Sed</span><div class="barra"><div id="sed"></div></div></div>
+</div>
 
 <!-- De dónde se descarga Three.js (hace falta internet) -->
 <script type="importmap">
@@ -29,7 +44,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // ---------------------------------------------------------------------------
 // MAPA: el de isla.py, que aquí solo marca la forma de la isla y dónde están
-// la comida y el agua. El agente se moverá por casillas más pequeñas.
+// la comida y el agua. El agente se mueve por casillas más pequeñas (mapa.json).
 // ---------------------------------------------------------------------------
 const MAPA = [
   '~~~~~~~~~~',
@@ -372,7 +387,7 @@ const MODELOS = {
   roca: () => [pintada(new THREE.DodecahedronGeometry(0.1).scale(1, 0.75, 1), '#857d72')],
 };
 const plantas = Object.fromEntries(Object.keys(MODELOS).map((k) => [k, []]));
-const OBSTACULOS = [];       // lo que el agente tendrá que rodear
+const OBSTACULOS = [];       // lo que el agente tiene que rodear
 
 const lejosDeTodo = (x, y, d) =>
   !CHARCAS.some((c) => Math.hypot(x - c.x, y - c.y) < 0.5 + d) &&
@@ -491,6 +506,176 @@ addEventListener('keydown', (e) => {
 });
 
 // ---------------------------------------------------------------------------
+// AGENTE: el cuerpo. Un muñeco con los pies en y = 0 que mira hacia +Z.
+// ---------------------------------------------------------------------------
+const cuerpo = new THREE.Group();
+{
+  const piel = material('#e8b48a'), camisa = material('#ff7a1a'), pantalon = material('#2f3e63'), pelo = material('#4a2c1a');
+  for (const lado of [-1, 1]) {
+    cuerpo.add(pieza(new THREE.CylinderGeometry(0.02, 0.018, 0.12, 6), pantalon, lado * 0.028, 0.06, 0));
+    const brazo = pieza(new THREE.CylinderGeometry(0.015, 0.013, 0.12, 6), piel, lado * 0.068, 0.165, 0);
+    brazo.rotation.z = lado * 0.25;
+    cuerpo.add(brazo);
+  }
+  const tronco = pieza(new THREE.CylinderGeometry(0.04, 0.055, 0.13, 8), camisa, 0, 0.175, 0);
+  const cabeza = pieza(new THREE.IcosahedronGeometry(0.052, 1), piel, 0, 0.285, 0);
+  cuerpo.add(tronco, cabeza);
+  cuerpo.add(pieza(new THREE.IcosahedronGeometry(0.054, 1).scale(1, 0.75, 1), pelo, 0, 0.306, -0.01));
+  cuerpo.add(pieza(new THREE.ConeGeometry(0.012, 0.025, 5).rotateX(Math.PI / 2), piel, 0, 0.283, 0.058));   // nariz: se ve hacia dónde va
+
+  // Silueta: se pinta solo donde algo lo tapa (GreaterDepth), y así no se
+  // pierde de vista entre los árboles. Va antes que el cuerpo, que la cubre.
+  cuerpo.children.forEach((m) => { m.renderOrder = 2; });
+  const tapado = new THREE.MeshBasicMaterial({ color: '#ff9a3d', depthFunc: THREE.GreaterDepth, depthWrite: false });
+  for (const m of [tronco, cabeza]) {
+    const s = new THREE.Mesh(m.geometry, tapado);
+    s.position.copy(m.position);
+    s.renderOrder = 1;
+    cuerpo.add(s);
+  }
+}
+cuerpo.scale.setScalar(1.35);
+cuerpo.visible = false;
+escena.add(cuerpo);
+
+// A qué altura pisa. En la charca se mete hasta las rodillas, no hasta el fondo.
+function alturaPies(x, y) {
+  const h = altura(x, y);
+  const charca = CHARCAS.find((c) => Math.hypot(x - c.x, y - c.y) < 0.42);
+  return charca ? Math.max(h, charca.nivel - 0.1) : h;
+}
+
+// ---------------------------------------------------------------------------
+// AGENTE: las reglas y el cerebro. Las mismas que en entrenar3d.py; los
+// números vienen dentro de cerebro3d.json. Aquí ya no aprende, solo actúa.
+// ---------------------------------------------------------------------------
+const ACCIONES = [[0, -1], [0, 1], [-1, 0], [1, 0]];     // arriba, abajo, izquierda, derecha
+const VELOCIDADES = [1, 2, 4, 8, 16, 60, 300];           // pasos por segundo
+const PAUSA_AL_MORIR = 2.5;                              // segundos
+let velocidad = 2, pausado = false, seguir = false;
+
+class Agente {
+  constructor(mapa, cerebro) {
+    Object.assign(this, { mapa, q: cerebro.q, reglas: cerebro.reglas, epsilon: cerebro.epsilon });
+    this.salidas = [];
+    mapa.forEach((f, y) => [...f].forEach((t, x) => { if (t === '.') this.salidas.push([x, y]); }));
+    this.vida = 0;
+    this.reiniciar();
+  }
+  reiniciar() {
+    [this.x, this.y] = this.salidas[Math.floor(Math.random() * this.salidas.length)];
+    this.antes = [this.x, this.y];        // de dónde viene, para dibujar el camino
+    this.dir = [0, 1];
+    this.hambre = this.sed = this.pasos = 0;
+    this.muerte = null;
+    this.vida++;
+  }
+  nivel(v) {
+    const n = this.reglas.niveles;
+    return Math.min(n - 1, Math.floor(v * n / this.reglas.maximo));
+  }
+  elegir() {
+    if (Math.random() < this.epsilon) return Math.floor(Math.random() * 4);
+    const v = this.q[`${this.x},${this.y},${this.nivel(this.hambre)},${this.nivel(this.sed)}`] || [0, 0, 0, 0];
+    const mejores = [0, 1, 2, 3].filter((a) => v[a] === Math.max(...v));
+    return mejores[Math.floor(Math.random() * mejores.length)];
+  }
+  paso(accion = this.elegir()) {
+    const R = this.reglas, [dx, dy] = ACCIONES[accion];
+    this.antes = [this.x, this.y];
+    this.dir = [dx, dy];
+    if (!'~#'.includes(this.mapa[this.y + dy][this.x + dx])) { this.x += dx; this.y += dy; }
+    this.pasos++;
+    this.hambre += R.sube_hambre;
+    this.sed += R.sube_sed;
+    const t = this.mapa[this.y][this.x];
+    if (t === COMIDA) this.hambre = Math.max(0, this.hambre - R.quita_comer);
+    else if (t === AGUA) this.sed = Math.max(0, this.sed - R.quita_beber);
+    if (this.hambre >= R.maximo) this.muerte = 'hambre';
+    else if (this.sed >= R.maximo) this.muerte = 'sed';
+  }
+}
+
+const $ = (id) => document.getElementById(id);
+let agente = null, avance = 0, espera = 0;     // avance: parte del paso actual ya andada, de 0 a 1
+
+async function cargar() {
+  const leer = async (ruta) => {
+    const r = await fetch(ruta, { cache: 'no-store' });   // que no use un cerebro viejo
+    if (!r.ok) throw new Error(`No encuentro ${ruta}`);
+    return r.json();
+  };
+  try {
+    const [mapa, cerebro] = await Promise.all([leer('mapa.json'), leer('cerebro3d.json')]);
+    if (mapa.join() !== window.mapaFino.join())
+      throw new Error('mapa.json no coincide con el relieve. Pulsa M para descargar el nuevo, ponlo en la carpeta 3d y vuelve a entrenar.');
+    agente = new Agente(mapa, cerebro);
+    window.agente = agente;                               // para curiosear desde la consola
+    cuerpo.visible = true;
+  } catch (e) {
+    $('texto').textContent = location.protocol === 'file:'
+      ? 'Para ver al agente, ejecuta «python -m http.server» en la carpeta del proyecto y abre localhost:8000/3d/'
+      : e.message;
+  }
+}
+cargar();
+
+function descargarMapa() {
+  const texto = '[\n' + window.mapaFino.map((f) => '  ' + JSON.stringify(f)).join(',\n') + '\n]\n';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([texto], { type: 'application/json' }));
+  a.download = 'mapa.json';
+  a.click();
+}
+
+addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey) return;
+  const tecla = e.key.toLowerCase();
+  if (tecla === '+') velocidad = Math.min(velocidad + 1, VELOCIDADES.length - 1);
+  else if (tecla === '-') velocidad = Math.max(velocidad - 1, 0);
+  else if (tecla === ' ') { pausado = !pausado; e.preventDefault(); }
+  else if (tecla === 'f') seguir = !seguir;
+  else if (tecla === 'm') descargarMapa();
+});
+
+function moverAgente(dt) {
+  if (!agente) return;
+  if (agente.muerte) {
+    espera -= dt;
+    if (espera <= 0) { agente.reiniciar(); avance = 1; }
+  } else if (!pausado) {
+    // Los pasos dependen del tiempo, no de los fotogramas (como en la v1)
+    avance += dt * VELOCIDADES[velocidad];
+    while (avance >= 1 && !agente.muerte) { avance--; agente.paso(); }
+    if (agente.muerte) { avance = 1; espera = PAUSA_AL_MORIR; }
+  }
+
+  // Entre casilla y casilla se dibuja en un punto intermedio
+  const [ax, ay] = agente.antes, k = Math.min(avance, 1);
+  const x = aMapa(ax + (agente.x - ax) * k), y = aMapa(ay + (agente.y - ay) * k);
+  cuerpo.position.set(aMundo(x), alturaPies(x, y), aMundo(y));
+  // Gira hacia donde va por el lado más corto
+  const giro = Math.atan2(agente.dir[0], agente.dir[1]) - cuerpo.rotation.y;
+  cuerpo.rotation.y += Math.atan2(Math.sin(giro), Math.cos(giro)) * Math.min(1, dt * 12);
+  cuerpo.rotation.x = agente.muerte ? -Math.PI / 2 : 0;    // muerto: tumbado
+  if (agente.muerte) cuerpo.position.y += 0.12;
+
+  $('texto').textContent = agente.muerte
+    ? `Vida ${agente.vida}: muere de ${agente.muerte} tras ${agente.pasos} pasos`
+    : `Vida ${agente.vida} · ${agente.pasos} pasos · ${pausado ? 'en pausa' : VELOCIDADES[velocidad] + '/s'}`;
+  for (const n of ['hambre', 'sed']) $(n).style.width = `${100 * agente[n] / agente.reglas.maximo}%`;
+}
+
+// Con F la cámara acompaña al agente; sin F vuelve al centro de la isla.
+// Se mueve la cámara lo mismo que el punto al que mira: el ángulo no cambia.
+const CENTRO = control.target.clone(), salto = new THREE.Vector3();
+function moverCamara(dt) {
+  salto.copy(seguir && agente ? cuerpo.position : CENTRO).sub(control.target).multiplyScalar(Math.min(1, dt * 3));
+  control.target.add(salto);
+  camara.position.add(salto);
+}
+
+// ---------------------------------------------------------------------------
 function ajustar() {
   camara.aspect = innerWidth / innerHeight;
   // En pantallas estrechas abre el ángulo para que quepa la isla entera
@@ -505,7 +690,12 @@ ajustar();
 for (let y = 0; y < N; y++) for (let x = 0; x < N; x++)
   if ((tipo(x, y) !== MAR) !== (altura(x, y) > 0.05)) console.error(`Casilla (${x}, ${y}) mal: altura ${altura(x, y)}`);
 
-render.setAnimationLoop(() => {
+const reloj = new THREE.Timer();
+render.setAnimationLoop((ms) => {
+  reloj.update(ms);
+  const dt = Math.min(reloj.getDelta(), 0.1);   // evita un acelerón al volver a la pestaña
+  moverAgente(dt);
+  moverCamara(dt);
   control.update();
   render.render(escena, camara);
 });
