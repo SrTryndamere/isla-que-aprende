@@ -10,6 +10,9 @@
   #ayuda { position: fixed; left: 16px; top: 12px; color: #17323d; padding: 6px 10px;
            border-radius: 8px; background: #ffffff8c;
            font: 14px/1.5 system-ui, sans-serif; }
+  #nombre { position: fixed; left: 0; top: 0; padding: 2px 9px; border-radius: 6px; display: none;
+            background: #17323dd9; color: #fff; font: 600 14px/1.4 system-ui, sans-serif;
+            white-space: nowrap; pointer-events: none; }
   #panel { position: fixed; left: 16px; bottom: 16px; width: 230px; padding: 12px 14px;
            border-radius: 8px; background: #17323dd9; color: #f2f6f4;
            font: 14px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
@@ -23,6 +26,7 @@
 <body>
 <div id="ayuda">Arrastra para girar. Rueda para acercarte.<br>
 + y − cambian la velocidad. Espacio pausa. F sigue al agente. C muestra las casillas.</div>
+<div id="nombre"></div>
 <div id="panel">
   <div id="texto">Cargando el cerebro…</div>
   <div class="fila"><span>Hambre</span><div class="barra"><div id="hambre"></div></div></div>
@@ -557,6 +561,16 @@ const VELOCIDADES = [1, 2, 4, 8, 16, 60, 300];           // pasos por segundo
 const PAUSA_AL_MORIR = 2.5;                              // segundos
 let velocidad = 2, pausado = false, seguir = false;
 
+// Un nombre al azar: dos o tres sílabas y a veces una letra final
+const SILABAS = ['ka', 'lo', 'mi', 'ra', 'ne', 'tu', 'sa', 'vi', 'do', 'la', 'be', 'ro', 'ni', 'ma', 'zu', 'te', 'ga', 'si', 'no', 'lu', 'pe', 'ra', 'di', 'so', 'fa', 'li', 'mo', 'ke', 'ja', 'nu'];
+const FINALES = ['', '', 'n', 'r', 's', 'l'];
+function nombreAlAzar() {
+  const una = (lista) => lista[Math.floor(Math.random() * lista.length)];
+  let n = '';
+  for (let i = Math.random() < 0.6 ? 2 : 3; i > 0; i--) n += una(SILABAS);
+  return n[0].toUpperCase() + n.slice(1) + una(FINALES);
+}
+
 class Agente {
   constructor(mapa, cerebro) {
     Object.assign(this, { mapa, q: cerebro.q, reglas: cerebro.reglas, epsilon: cerebro.epsilon });
@@ -571,7 +585,8 @@ class Agente {
     this.dir = [0, 1];
     this.hambre = this.sed = this.pasos = 0;
     this.muerte = null;
-    this.vida++;
+    this.vida++;                          // generación
+    this.nombre = nombreAlAzar();
   }
   nivel(v) {
     const n = this.reglas.niveles;
@@ -673,9 +688,22 @@ function moverAgente(dt) {
   }
 
   $('texto').textContent = agente.muerte
-    ? `Vida ${agente.vida}: muere de ${agente.muerte} tras ${agente.pasos} pasos`
-    : `Vida ${agente.vida} · ${agente.pasos} pasos · ${pausado ? 'en pausa' : VELOCIDADES[velocidad] + '/s'}`;
+    ? `${agente.nombre} muere de ${agente.muerte} tras ${agente.pasos} pasos`
+    : `Generación ${agente.vida} · ${agente.pasos} pasos · ${pausado ? 'en pausa' : VELOCIDADES[velocidad] + '/s'}`;
   for (const n of ['hambre', 'sed']) $(n).style.width = `${100 * agente[n] / agente.reglas.maximo}%`;
+}
+
+// El nombre flota sobre la cabeza: se calcula en qué punto de la pantalla cae
+const encima = new THREE.Vector3();
+function moverNombre() {
+  if (!agente) return;
+  encima.copy(cuerpo.position);
+  encima.y += agente.muerte ? 0.25 : 0.55;
+  encima.project(camara);                                  // de -1 a 1 en cada eje
+  const e = $('nombre'), X = (encima.x + 1) / 2 * innerWidth, Y = (1 - encima.y) / 2 * innerHeight;
+  e.textContent = agente.nombre;
+  e.style.display = 'block';
+  e.style.transform = `translate(${X}px, ${Y}px) translate(-50%, -100%)`;
 }
 
 // Con F la cámara acompaña al agente; sin F vuelve al centro de la isla.
@@ -709,6 +737,7 @@ render.setAnimationLoop((ms) => {
   moverAgente(dt);
   moverCamara(dt);
   control.update();
+  moverNombre();
   render.render(escena, camara);
 });
 </script>
