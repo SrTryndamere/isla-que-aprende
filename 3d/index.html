@@ -11,10 +11,21 @@
            border-radius: 8px; background: #ffffff8c;
            font: 14px/1.5 system-ui, sans-serif; }
   #nombre { position: fixed; left: 0; top: 0; padding: 2px 9px; border-radius: 6px; display: none;
-            background: #17323dd9; color: #fff; font: 600 14px/1.4 system-ui, sans-serif;
+            background: #17323d10; color: #fff; font: 600 14px/1.4 system-ui, sans-serif;
             white-space: nowrap; pointer-events: none; }
+  #botones { position: fixed; right: 16px; top: 12px; display: flex; gap: 8px; }
+  #botones button { padding: 9px 14px; border: 0; border-radius: 8px; cursor: pointer;
+                    background: #17323d; color: #f2f6f4; font: 600 14px/1.2 system-ui, sans-serif; }
+  #botones button:hover { background: #24505f; }
+  #botones button:focus-visible { outline: 3px solid #ff9a3d; outline-offset: 2px; }
+  #botones button:disabled { opacity: 0.55; cursor: default; }
+  #mente { display: none; margin-top: 10px; }
+  #mente canvas { display: block; width: 140px; margin-top: 4px; image-rendering: pixelated; border-radius: 4px; }
+  #mente span { font-size: 12px; opacity: 0.8; }
+  #nombre small { display: block; text-align: center; font-weight: 400; font-size: 12px; }
+  #cual { opacity: 0.8; font-size: 12px; }
   #panel { position: fixed; left: 16px; bottom: 16px; width: 230px; padding: 12px 14px;
-           border-radius: 8px; background: #17323dd9; color: #f2f6f4;
+           border-radius: 8px; background: #4a5b62dc; color: #f2f6f4;
            font: 14px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
   #panel .fila { display: grid; grid-template-columns: 62px 1fr; align-items: center; margin-top: 6px; }
   #panel .barra { height: 10px; border-radius: 5px; background: #ffffff2e; overflow: hidden; }
@@ -25,12 +36,18 @@
 </head>
 <body>
 <div id="ayuda">Arrastra para girar. Rueda para acercarte.<br>
-+ y − cambian la velocidad. Espacio pausa. F sigue al agente. C muestra las casillas.</div>
++ y − cambian la velocidad. Espacio pausa. F sigue al agente. C muestra las casillas. N crea una isla nueva.</div>
+<div id="botones">
+  <button id="original">Isla original</button>
+  <button id="nueva">Isla nueva</button>
+</div>
 <div id="nombre"></div>
 <div id="panel">
   <div id="texto">Cargando el cerebro…</div>
+  <div id="cual"></div>
   <div class="fila"><span>Hambre</span><div class="barra"><div id="hambre"></div></div></div>
   <div class="fila"><span>Sed</span><div class="barra"><div id="sed"></div></div></div>
+  <div id="mente"><span>Lo que recuerda de la isla</span><canvas id="recuerdo" width="40" height="40"></canvas></div>
 </div>
 
 <!-- De dónde se descarga Three.js (hace falta internet) -->
@@ -50,7 +67,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 // MAPA: el de isla.py, que aquí solo marca la forma de la isla y dónde están
 // la comida y el agua. El agente se mueve por casillas más pequeñas (mapa.json).
 // ---------------------------------------------------------------------------
-const MAPA = [
+const MAPA_ORIGINAL = [
   '~~~~~~~~~~',
   '~~....C.~~',
   '~...A....~',
@@ -62,6 +79,7 @@ const MAPA = [
   '~~...C..~~',
   '~~~~~~~~~~',
 ];
+let MAPA = MAPA_ORIGINAL;    // cambia al crear una isla nueva
 const N = MAPA.length;
 const SUB = 4;               // cada casilla de la v1 se parte en SUB x SUB
 const MAR = '~', COMIDA = 'C', AGUA = 'A';
@@ -93,8 +111,9 @@ const suave = (t) => t * t * (3 - 2 * t);
 const tramo = (v, a, b) => suave(THREE.MathUtils.clamp((v - a) / (b - a), 0, 1));
 
 // Ruido suave: números al azar en una rejilla, mezclados entre sí
+let desplazamiento = 0;      // cada isla usa otro trozo del ruido
 const alAzar = (a, b) => {
-  const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+  const v = Math.sin((a + desplazamiento) * 127.1 + b * 311.7) * 43758.5453;
   return v - Math.floor(v);
 };
 function ruido(x, y) {
@@ -118,7 +137,7 @@ function cuantaTierra(px, py) {
 
 function alturaBase(x, y) {
   const tierra = cuantaTierra(x, y);
-  const d2 = (x - 4.6) ** 2 + (y - 4.4) ** 2;          // distancia² a la cima
+  const d2 = (x - CUEVA.x) ** 2 + (y - CUEVA.y) ** 2;          // distancia² a la cima
   const monte = ALTURA_MONTE * Math.exp(-d2 / 3.6);
   // Ruido grande para las lomas y pequeño para las rocas del monte
   const ondas = 0.22 * (ruido(x * 1.3, y * 1.3) - 0.4);
@@ -126,12 +145,12 @@ function alturaBase(x, y) {
   return -0.9 + tierra * (1.22 + monte + ondas + riscos);   // el mar está en 0
 }
 
-const CHARCAS = casillas(AGUA).map(([x, y]) => ({ x, y, nivel: alturaBase(x, y) }));
+let CHARCAS = [];
 
 // CUEVA: un túnel que entra en el monte. s = distancia a la cima en la
 // dirección de la entrada; w = desvío hacia los lados.
-const CUEVA = { x: 4.6, y: 4.4, dx: 0.447, dy: 0.894, fondo: 0.75, boca: 1.62, fin: 2.5, medio: 0.25 };
-CUEVA.suelo = alturaBase(CUEVA.x + CUEVA.dx * CUEVA.fin, CUEVA.y + CUEVA.dy * CUEVA.fin);
+const CUEVA_ORIGINAL = { x: 4.6, y: 4.4, dx: 0.447, dy: 0.894, fondo: 0.75, boca: 1.62, fin: 2.5, medio: 0.25 };
+let CUEVA = CUEVA_ORIGINAL;
 const enCueva = (x, y) => ({
   s: (x - CUEVA.x) * CUEVA.dx + (y - CUEVA.y) * CUEVA.dy,
   w: (y - CUEVA.y) * CUEVA.dx - (x - CUEVA.x) * CUEVA.dy,
@@ -256,7 +275,6 @@ function crearTerreno() {
   malla.castShadow = malla.receiveShadow = true;
   return malla;
 }
-escena.add(crearTerreno());
 
 // El techo de la cueva: el trozo de ladera que había antes de excavar. Un mapa
 // de alturas solo tiene una altura por punto, así que el techo va aparte.
@@ -284,19 +302,21 @@ function crearTecho() {
   m.castShadow = m.receiveShadow = true;
   return m;
 }
-escena.add(crearTecho());
+function crearCueva(grupo) {
+  grupo.add(crearTecho());
 
-// Rocas en arco alrededor de la boca
-for (let i = 0; i <= 12; i++) {
-  const ang = (i / 12) * Math.PI;
-  const w = Math.cos(ang) * (CUEVA.medio + 0.08);
-  const [x, y] = deCueva(CUEVA.boca + 0.02 + azar() * 0.05, w);
-  const [tx, ty] = deCueva(CUEVA.boca, 0);
-  const alto = alturaBase(tx, ty) - CUEVA.suelo;
-  const r = pieza(new THREE.DodecahedronGeometry(0.085 + azar() * 0.05), material(i % 2 ? '#7d756a' : '#6c655c'),
-    aMundo(x), CUEVA.suelo + Math.sin(ang) * alto, aMundo(y));
-  r.rotation.set(azar() * 3, azar() * 3, azar() * 3);
-  escena.add(r);
+  // Rocas en arco alrededor de la boca
+  for (let i = 0; i <= 12; i++) {
+    const ang = (i / 12) * Math.PI;
+    const w = Math.cos(ang) * (CUEVA.medio + 0.08);
+    const [x, y] = deCueva(CUEVA.boca + 0.02 + azar() * 0.05, w);
+    const [tx, ty] = deCueva(CUEVA.boca, 0);
+    const alto = alturaBase(tx, ty) - CUEVA.suelo;
+    const r = pieza(new THREE.DodecahedronGeometry(0.085 + azar() * 0.05), material(i % 2 ? '#7d756a' : '#6c655c'),
+      aMundo(x), CUEVA.suelo + Math.sin(ang) * alto, aMundo(y));
+    r.rotation.set(azar() * 3, azar() * 3, azar() * 3);
+    grupo.add(r);
+  }
 }
 
 // El mar es un disco semitransparente sobre un fondo de arena, como una maqueta
@@ -316,38 +336,44 @@ const M = {
   arbusto: material('#3f8a45'), fruta: material('#d8322f'), piedra: material('#8f897f'),
 };
 
-for (const c of CHARCAS) {
-  const X = aMundo(c.x), Z = aMundo(c.y);
-  const agua = new THREE.Mesh(new THREE.CircleGeometry(0.4, 20).rotateX(-Math.PI / 2),
-    new THREE.MeshStandardMaterial({ color: '#6fd3ee', roughness: 0.15 }));
-  agua.position.set(X, c.nivel - 0.03, Z);
-  agua.receiveShadow = true;
-  escena.add(agua);
-  for (let i = 0; i < 15; i++) {
-    const ang = (i / 15) * Math.PI * 2 + azar() * 0.3;
-    const r = pieza(new THREE.DodecahedronGeometry(0.045 + azar() * 0.035), M.piedra,
-      X + Math.cos(ang) * 0.42, c.nivel + 0.04, Z + Math.sin(ang) * 0.42);
-    r.rotation.set(azar() * 3, azar() * 3, 0);
-    escena.add(r);
-  }
-}
-
-for (const [x, y] of casillas(COMIDA)) {
-  const grupo = new THREE.Group();
-  // Tres matas en las esquinas: el centro queda libre para el agente
-  for (const [dx, dy, t] of [[-0.2, -0.16, 0.15], [0.2, -0.13, 0.13], [-0.02, 0.23, 0.12]]) {
-    const h = altura(x + dx, y + dy);
-    const mata = pieza(new THREE.IcosahedronGeometry(t, 0), M.arbusto, dx, h + t * 0.6, dy);
-    mata.rotation.y = azar() * 6;
-    grupo.add(mata);
-    for (let i = 0; i < 6; i++) {
-      const ang = (i / 6) * Math.PI * 2 + azar() * 0.6, sube = 0.35 + azar() * 0.4;
-      grupo.add(pieza(new THREE.IcosahedronGeometry(0.034, 1), M.fruta,
-        dx + Math.cos(ang) * t * 0.85, h + t * (0.6 + sube), dy + Math.sin(ang) * t * 0.85));
+let FRUTAS = {};             // arbusto "x,y" -> sus frutas, para esconderlas cuando se las come
+function crearRecursos(padre) {
+  FRUTAS = {};
+  for (const c of CHARCAS) {
+    const X = aMundo(c.x), Z = aMundo(c.y);
+    const agua = new THREE.Mesh(new THREE.CircleGeometry(0.4, 20).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: '#6fd3ee', roughness: 0.15 }));
+    agua.position.set(X, c.nivel - 0.03, Z);
+    agua.receiveShadow = true;
+    padre.add(agua);
+    for (let i = 0; i < 15; i++) {
+      const ang = (i / 15) * Math.PI * 2 + azar() * 0.3;
+      const r = pieza(new THREE.DodecahedronGeometry(0.045 + azar() * 0.035), M.piedra,
+        X + Math.cos(ang) * 0.42, c.nivel + 0.04, Z + Math.sin(ang) * 0.42);
+      r.rotation.set(azar() * 3, azar() * 3, 0);
+      padre.add(r);
     }
   }
-  grupo.position.set(aMundo(x), 0, aMundo(y));
-  escena.add(grupo);
+
+  for (const [x, y] of casillas(COMIDA)) {
+    const grupo = new THREE.Group();
+    // Tres matas en las esquinas: el centro queda libre para el agente
+    for (const [dx, dy, t] of [[-0.2, -0.16, 0.15], [0.2, -0.13, 0.13], [-0.02, 0.23, 0.12]]) {
+      const h = altura(x + dx, y + dy);
+      const mata = pieza(new THREE.IcosahedronGeometry(t, 0), M.arbusto, dx, h + t * 0.6, dy);
+      mata.rotation.y = azar() * 6;
+      grupo.add(mata);
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2 + azar() * 0.6, sube = 0.35 + azar() * 0.4;
+        const fruta = pieza(new THREE.IcosahedronGeometry(0.034, 1), M.fruta,
+          dx + Math.cos(ang) * t * 0.85, h + t * (0.6 + sube), dy + Math.sin(ang) * t * 0.85);
+        grupo.add(fruta);
+        (FRUTAS[`${x},${y}`] ||= []).push(fruta);
+      }
+    }
+    grupo.position.set(aMundo(x), 0, aMundo(y));
+    padre.add(grupo);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -390,8 +416,8 @@ const MODELOS = {
   ],
   roca: () => [pintada(new THREE.DodecahedronGeometry(0.1).scale(1, 0.75, 1), '#857d72')],
 };
-const plantas = Object.fromEntries(Object.keys(MODELOS).map((k) => [k, []]));
-const OBSTACULOS = [];       // lo que el agente tiene que rodear
+let plantas = {};
+let OBSTACULOS = [];         // lo que el agente tiene que rodear
 
 const lejosDeTodo = (x, y, d) =>
   !CHARCAS.some((c) => Math.hypot(x - c.x, y - c.y) < 0.5 + d) &&
@@ -402,45 +428,51 @@ const enSenda = (x, y, d) => {
 };
 
 // Prueba miles de puntos al azar y en cada uno decide qué puede crecer
-for (let i = 0; i < 5200; i++) {
-  const x = 0.4 + azar() * 8.2, y = 0.4 + azar() * 8.2, h = altura(x, y), suerte = azar();
-  if (h < 0.12 || enSenda(x, y, 0)) continue;
-  const bosque = tramo(ruido(x * 0.9 + 3, y * 0.9 + 8), 0.3, 0.7);   // zonas de bosque y claros
-  let que = null;
-  if (h < 0.27) que = suerte < 0.1 ? 'palmera' : suerte < 0.17 ? 'hierba' : null;
-  else if (h < 1.6) {
-    if (suerte < 0.02 + 0.3 * bosque) que = h > 0.75 ? 'pino' : (azar() < 0.65 ? 'arbol' : 'pino');
-    else if (suerte < 0.42) que = azar() < 0.3 ? 'mata' : 'hierba';
-    else if (suerte < 0.9) que = azar() < 0.13 ? 'flor' : 'hierba';
-  } else que = suerte < 0.09 ? 'roca' : suerte < 0.13 ? 'mata' : null;
-  if (!que) continue;
-  const bloquea = que === 'pino' || que === 'arbol' || que === 'palmera' || que === 'roca';
-  if (!lejosDeTodo(x, y, bloquea ? 0.12 : 0)) continue;
-  if (bloquea) {
-    if (OBSTACULOS.some((o) => Math.hypot(x - o[0], y - o[1]) < 0.3)) continue;   // que no se amontonen
-    OBSTACULOS.push([x, y]);
+function sembrar() {
+  plantas = Object.fromEntries(Object.keys(MODELOS).map((k) => [k, []]));
+  OBSTACULOS = [];
+  for (let i = 0; i < 5200; i++) {
+    const x = 0.4 + azar() * 8.2, y = 0.4 + azar() * 8.2, h = altura(x, y), suerte = azar();
+    if (h < 0.12 || enSenda(x, y, 0)) continue;
+    const bosque = tramo(ruido(x * 0.9 + 3, y * 0.9 + 8), 0.3, 0.7);   // zonas de bosque y claros
+    let que = null;
+    if (h < 0.27) que = suerte < 0.1 ? 'palmera' : suerte < 0.17 ? 'hierba' : null;
+    else if (h < 1.6) {
+      if (suerte < 0.02 + 0.3 * bosque) que = h > 0.75 ? 'pino' : (azar() < 0.65 ? 'arbol' : 'pino');
+      else if (suerte < 0.42) que = azar() < 0.3 ? 'mata' : 'hierba';
+      else if (suerte < 0.9) que = azar() < 0.13 ? 'flor' : 'hierba';
+    } else que = suerte < 0.09 ? 'roca' : suerte < 0.13 ? 'mata' : null;
+    if (!que) continue;
+    const bloquea = que === 'pino' || que === 'arbol' || que === 'palmera' || que === 'roca';
+    if (!lejosDeTodo(x, y, bloquea ? 0.12 : 0)) continue;
+    if (bloquea) {
+      if (OBSTACULOS.some((o) => Math.hypot(x - o[0], y - o[1]) < 0.3)) continue;   // que no se amontonen
+      OBSTACULOS.push([x, y]);
+    }
+    plantas[que].push([x, y, h]);
   }
-  plantas[que].push([x, y, h]);
 }
 
-for (const [nombre, sitios] of Object.entries(plantas)) {
-  const malla = new THREE.InstancedMesh(mergeGeometries(MODELOS[nombre]()),
-    new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95 }), sitios.length);
-  const o = new THREE.Object3D(), c = new THREE.Color();
-  const petalos = ['#f4d35e', '#f7f3ea', '#d9779b', '#9c86d6'];
-  sitios.forEach(([x, y, h], i) => {
-    o.position.set(aMundo(x), h - 0.01, aMundo(y));
-    o.rotation.y = azar() * Math.PI * 2;
-    o.scale.setScalar(0.75 + azar() * 0.55);
-    o.updateMatrix();
-    malla.setMatrixAt(i, o.matrix);
-    if (nombre === 'flor') c.set(petalos[Math.floor(azar() * 4)]);
-    else c.setScalar(0.85 + azar() * 0.3);                      // cada planta, un tono
-    malla.setColorAt(i, c);
-  });
-  malla.castShadow = nombre !== 'hierba' && nombre !== 'flor';
-  malla.receiveShadow = true;
-  escena.add(malla);
+function crearPlantas(grupo) {
+  for (const [nombre, sitios] of Object.entries(plantas)) {
+    const malla = new THREE.InstancedMesh(mergeGeometries(MODELOS[nombre]()),
+      new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95 }), sitios.length);
+    const o = new THREE.Object3D(), c = new THREE.Color();
+    const petalos = ['#f4d35e', '#f7f3ea', '#d9779b', '#9c86d6'];
+    sitios.forEach(([x, y, h], i) => {
+      o.position.set(aMundo(x), h - 0.01, aMundo(y));
+      o.rotation.y = azar() * Math.PI * 2;
+      o.scale.setScalar(0.75 + azar() * 0.55);
+      o.updateMatrix();
+      malla.setMatrixAt(i, o.matrix);
+      if (nombre === 'flor') c.set(petalos[Math.floor(azar() * 4)]);
+      else c.setScalar(0.85 + azar() * 0.3);                      // cada planta, un tono
+      malla.setColorAt(i, c);
+    });
+    malla.castShadow = nombre !== 'hierba' && nombre !== 'flor';
+    malla.receiveShadow = true;
+    grupo.add(malla);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -449,38 +481,41 @@ for (const [nombre, sitios] of Object.entries(plantas)) {
 // ---------------------------------------------------------------------------
 const FINA = N * SUB;
 const aMapa = (i) => (i + 0.5) / SUB - 0.5;       // centro de la casilla fina i
-const casillasFinas = [];
-for (let j = 0; j < FINA; j++) {
-  casillasFinas.push([]);
-  for (let i = 0; i < FINA; i++) {
-    const x = aMapa(i), y = aMapa(j), m = 0.5 / SUB, { s, w } = enCueva(x, y);
-    const hs = [[0, 0], [-m, -m], [m, -m], [-m, m], [m, m]].map(([a, b]) => altura(x + a, y + b));
-    let t = '.';
-    if (hs[0] < 0.04) t = MAR;
-    else if (CHARCAS.some((c) => Math.hypot(x - c.x, y - c.y) < 0.42)) t = AGUA;
-    else if (casillas(COMIDA).some(([a, b]) => Math.hypot(x - a, y - b) < 0.3)) t = COMIDA;
-    else if (Math.abs(w) < CUEVA.medio && s > CUEVA.fondo + 0.05 && s < CUEVA.boca) t = 'R';
-    else if (Math.max(...hs) - Math.min(...hs) > 0.55) t = '#';                       // pared
-    else if (OBSTACULOS.some(([a, b]) => Math.abs(a - x) < m && Math.abs(b - y) < m)) t = '#';
-    casillasFinas[j].push(t);
+let casillasFinas = [];
+function calcularCasillas() {
+  casillasFinas = [];
+  for (let j = 0; j < FINA; j++) {
+    casillasFinas.push([]);
+    for (let i = 0; i < FINA; i++) {
+      const x = aMapa(i), y = aMapa(j), m = 0.5 / SUB, { s, w } = enCueva(x, y);
+      const hs = [[0, 0], [-m, -m], [m, -m], [-m, m], [m, m]].map(([a, b]) => altura(x + a, y + b));
+      let t = '.';
+      if (hs[0] < 0.04) t = MAR;
+      else if (CHARCAS.some((c) => Math.hypot(x - c.x, y - c.y) < 0.42)) t = AGUA;
+      else if (casillas(COMIDA).some(([a, b]) => Math.hypot(x - a, y - b) < 0.3)) t = COMIDA;
+      else if (Math.abs(w) < CUEVA.medio && s > CUEVA.fondo + 0.05 && s < CUEVA.boca) t = 'R';
+      else if (Math.max(...hs) - Math.min(...hs) > 0.55) t = '#';                       // pared
+      else if (OBSTACULOS.some(([a, b]) => Math.abs(a - x) < m && Math.abs(b - y) < m)) t = '#';
+      casillasFinas[j].push(t);
+    }
   }
-}
-// Cierra los rincones a los que no se puede llegar andando desde la cueva
-const vistas = new Set(), cola = [];
-casillasFinas.forEach((f, j) => f.forEach((t, i) => {
-  if (t === 'R' && !cola.length) { cola.push([i, j]); vistas.add(j * FINA + i); }
-}));
-while (cola.length) {
-  const [i, j] = cola.pop();
-  for (const [a, b] of [[i + 1, j], [i - 1, j], [i, j + 1], [i, j - 1]]) {
-    if (vistas.has(b * FINA + a) || '~#'.includes(casillasFinas[b][a])) continue;
-    vistas.add(b * FINA + a); cola.push([a, b]);
+  // Cierra los rincones a los que no se puede llegar andando desde la cueva
+  const vistas = new Set(), cola = [];
+  casillasFinas.forEach((f, j) => f.forEach((t, i) => {
+    if (t === 'R' && !cola.length) { cola.push([i, j]); vistas.add(j * FINA + i); }
+  }));
+  while (cola.length) {
+    const [i, j] = cola.pop();
+    for (const [a, b] of [[i + 1, j], [i - 1, j], [i, j + 1], [i, j - 1]]) {
+      if (vistas.has(b * FINA + a) || '~#'.includes(casillasFinas[b][a])) continue;
+      vistas.add(b * FINA + a); cola.push([a, b]);
+    }
   }
+  casillasFinas.forEach((f, j) => f.forEach((t, i) => {
+    if (t !== MAR && !vistas.has(j * FINA + i)) f[i] = '#';
+  }));
+  window.mapaFino = casillasFinas.map((f) => f.join(''));   // para verlo desde la consola
 }
-casillasFinas.forEach((f, j) => f.forEach((t, i) => {
-  if (t !== MAR && !vistas.has(j * FINA + i)) f[i] = '#';
-}));
-window.mapaFino = casillasFinas.map((f) => f.join(''));   // para verlo desde la consola
 
 function crearCuadricula() {
   const puntos = [], colores = [], m = 0.46 / SUB, c = new THREE.Color();
@@ -503,17 +538,102 @@ function crearCuadricula() {
   lineas.visible = false;
   return lineas;
 }
-const cuadricula = crearCuadricula();
-escena.add(cuadricula);
+let verCasillas = false;
 addEventListener('keydown', (e) => {
-  if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey) cuadricula.visible = !cuadricula.visible;
+  if (e.key.toLowerCase() !== 'c' || e.ctrlKey || e.metaKey) return;
+  verCasillas = !verCasillas;
+  cuadricula.visible = verCasillas;
 });
+
+// ---------------------------------------------------------------------------
+// CREAR UNA ISLA. Primero se planea (dónde va cada cosa) y luego se construye.
+// La semilla es su número: la misma da siempre la misma isla. null = la original.
+// ---------------------------------------------------------------------------
+const SEMILLA_PLANTAS = 1126725042;     // la que da los árboles de mapa.json
+
+function mapaAlAzar() {
+  // Un círculo de casillas de tierra con la costa ondulada
+  const radio = 4.0 + azar() * 0.6;
+  const ondas = [2, 3, 4].map((k) => [k, azar() * 0.12, azar() * Math.PI * 2]);
+  const m = Array.from({ length: N }, () => Array(N).fill(MAR));
+  for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
+    const ang = Math.atan2(y - 4.5, x - 4.5);
+    const costa = radio * (1 + ondas.reduce((t, [k, a, f]) => t + a * Math.sin(k * ang + f), 0));
+    if (Math.hypot(x - 4.5, y - 4.5) < costa) m[y][x] = '.';
+  }
+  // El monte, y la cueva mirando hacia cualquier lado
+  const giro = azar() * Math.PI * 2;
+  CUEVA = { ...CUEVA_ORIGINAL, x: 4 + azar(), y: 4 + azar(), dx: Math.cos(giro), dy: Math.sin(giro) };
+
+  // Charcas y arbustos: separados entre sí, y lejos de la cima y de la senda
+  const puestos = [];
+  for (const [t, cuantos] of [[AGUA, 3], [COMIDA, 5]])
+    for (let n = 0, intento = 0; n < cuantos && intento < 300; intento++) {
+      const x = 1 + Math.floor(azar() * (N - 2)), y = 1 + Math.floor(azar() * (N - 2));
+      if (m[y][x] !== '.' || Math.hypot(x - CUEVA.x, y - CUEVA.y) < 1.35 || enSenda(x, y, 0.4)) continue;
+      if (puestos.some(([a, b]) => Math.hypot(x - a, y - b) < 1.9)) continue;
+      m[y][x] = t;
+      puestos.push([x, y]);
+      n++;
+    }
+  return m.map((f) => f.join(''));
+}
+
+// Devuelve false si la isla ha salido mal (sin agua, partida en dos...)
+function planear(numero) {
+  if (numero === null) {
+    MAPA = MAPA_ORIGINAL;
+    CUEVA = CUEVA_ORIGINAL;
+    desplazamiento = 0;
+    semilla = SEMILLA_PLANTAS;
+  } else {
+    semilla = 1 + (numero * 48271) % 2147483646;
+    for (let i = 0; i < 5; i++) azar();
+    desplazamiento = Math.floor(azar() * 500);
+    CHARCAS = [];
+    MAPA = mapaAlAzar();
+  }
+  CHARCAS = casillas(AGUA).map(([x, y]) => ({ x, y, nivel: alturaBase(x, y) }));
+  CUEVA.suelo = alturaBase(CUEVA.x + CUEVA.dx * CUEVA.fin, CUEVA.y + CUEVA.dy * CUEVA.fin);
+  if (numero !== null && (CUEVA.suelo < 0.12 || CUEVA.suelo > 0.9)) return false;
+  sembrar();
+  calcularCasillas();
+  const todo = window.mapaFino.join(''), hay = (t) => [...todo].filter((c) => c === t).length;
+  return numero === null || (hay('.') > 250 && hay('R') > 0 && hay(COMIDA) > 8 && hay(AGUA) > 8);
+}
+
+let isla = new THREE.Group(), cuadricula = null, numeroIsla = null;
+const FONDO_MAR = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.8);   // lo que baja de ahí no se ve
+render.localClippingEnabled = true;
+
+function construir() {
+  escena.remove(isla);
+  isla.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+  isla = new THREE.Group();
+  isla.add(crearTerreno());
+  crearCueva(isla);
+  crearRecursos(isla);
+  crearPlantas(isla);
+  cuadricula = crearCuadricula();
+  cuadricula.visible = verCasillas;
+  isla.add(cuadricula);
+  isla.traverse((o) => { if (o.material) o.material.clippingPlanes = [FONDO_MAR]; });
+  escena.add(isla);
+}
+
+// Prueba números hasta que salga una isla buena
+function crearIsla(numero) {
+  numeroIsla = numero;
+  while (!planear(numeroIsla)) numeroIsla++;
+  construir();
+}
+crearIsla(null);
 
 // ---------------------------------------------------------------------------
 // AGENTE: el cuerpo. Un muñeco con los pies en y = 0 que mira hacia +Z.
 // ---------------------------------------------------------------------------
 const cuerpo = new THREE.Group();
-const piernas = [];
+const piernas = [], brazos = [];
 {
   const piel = material('#e8b48a'), camisa = material('#ff7a1a'), pantalon = material('#2f3e63'), pelo = material('#4a2c1a');
   for (const lado of [-1, 1]) {
@@ -522,6 +642,7 @@ const piernas = [];
     cuerpo.add(pierna);
     const brazo = pieza(new THREE.CylinderGeometry(0.015, 0.013, 0.12, 6), piel, lado * 0.068, 0.165, 0);
     brazo.rotation.z = lado * 0.25;
+    brazos.push(brazo);
     cuerpo.add(brazo);
   }
   const tronco = pieza(new THREE.CylinderGeometry(0.04, 0.055, 0.13, 8), camisa, 0, 0.175, 0);
@@ -541,6 +662,7 @@ const piernas = [];
     cuerpo.add(s);
   }
 }
+cuerpo.rotation.order = 'YXZ';      // primero mira hacia un lado y luego se inclina
 cuerpo.scale.setScalar(1.35);
 cuerpo.visible = false;
 escena.add(cuerpo);
@@ -553,8 +675,9 @@ function alturaPies(x, y) {
 }
 
 // ---------------------------------------------------------------------------
-// AGENTE: las reglas y el cerebro. Las mismas que en entrenar3d.py; los
-// números vienen dentro de cerebro3d.json. Aquí ya no aprende, solo actúa.
+// AGENTE: las reglas y el cerebro. Aquí ya no aprende, solo actúa. Hay dos:
+//   la tabla Q (cerebro3d.json), que se sabe de memoria la isla original
+//   la red neuronal (vida.json), que vale para islas que no ha visto nunca
 // ---------------------------------------------------------------------------
 const ACCIONES = [[0, -1], [0, 1], [-1, 0], [1, 0], [0, 0]];     // arriba, abajo, izquierda, derecha
 const VELOCIDADES = [1, 2, 4, 8, 16, 60, 300];           // pasos por segundo
@@ -571,45 +694,146 @@ function nombreAlAzar() {
   return n[0].toUpperCase() + n.slice(1) + una(FINALES);
 }
 
+class TablaQ {
+  constructor({ q, epsilon }) { Object.assign(this, { q, epsilon, nombre: 'tabla Q' }); }
+  notas(a) {
+    return this.q[`${a.x},${a.y},${a.nivel(a.hambre)},${a.nivel(a.sed)}`] || [0, 0, 0, 0, 0];
+  }
+}
+
+// Ve, recuerda y elige una intención. Lo mismo que red/vida.py: si cambias uno,
+// cambia el otro.
+const INTENCIONES = ['busca comida', 'va a beber', 'explora', 'descansa'];
+const COMER = 0, BEBER = 1, EXPLORAR = 2, DESCANSAR = 3;
+const VISTA = 6, FRUTA_TARDA = 600, LEJISIMOS = 999;
+
+class Mente {
+  constructor({ capas }, mapa) {
+    Object.assign(this, { capas, mapa, epsilon: 0, nombre: 'red neuronal' });
+  }
+  libre(x, y) { return !'~#'.includes(this.mapa[y][x]); }
+  arbusto(x, y) { return `${Math.round(aMapa(x))},${Math.round(aMapa(y))}`; }
+  tieneFruta(x, y, pasos) { return (this.conFrutaEn[this.arbusto(x, y)] || 0) <= pasos; }
+
+  nacer(a) {                                   // la memoria empieza en blanco
+    this.visto = Array.from({ length: FINA }, () => Array(FINA).fill(false));
+    this.conFrutaEn = {};
+    this.intencion = EXPLORAR;
+    this.mirar(a);
+    this.pensarCaminos(a);
+  }
+  mirar(a) {
+    let nuevo = false;
+    for (let dy = -VISTA; dy <= VISTA; dy++) for (let dx = -VISTA; dx <= VISTA; dx++) {
+      const x = a.x + dx, y = a.y + dy;
+      if (dx * dx + dy * dy > VISTA * VISTA + 1 || x < 0 || y < 0 || x >= FINA || y >= FINA) continue;
+      if (!this.visto[y][x]) { this.visto[y][x] = true; nuevo = true; }
+    }
+    return nuevo;
+  }
+  // A cuántos pasos está cada cosa, andando solo por lo que recuerda
+  pensarCaminos(a) {
+    const metas = [[], [], []], LADOS = ACCIONES.slice(0, 4);
+    for (let y = 0; y < FINA; y++) for (let x = 0; x < FINA; x++) {
+      if (!this.visto[y][x] || !this.libre(x, y)) continue;
+      const t = this.mapa[y][x];
+      if (t === COMIDA && this.tieneFruta(x, y, a.pasos)) metas[COMER].push([x, y]);
+      if (t === AGUA) metas[BEBER].push([x, y]);
+      if (LADOS.some(([dx, dy]) => !this.visto[y + dy][x + dx])) metas[EXPLORAR].push([x, y]);
+    }
+    this.caminos = metas.map((cola) => {
+      const pasos = Array.from({ length: FINA }, () => Array(FINA).fill(LEJISIMOS));
+      for (const [x, y] of cola) pasos[y][x] = 0;
+      for (let i = 0; i < cola.length; i++) {
+        const [x, y] = cola[i];
+        for (const [dx, dy] of LADOS) {
+          const p = x + dx, q = y + dy;
+          if (!this.visto[q][p] || !this.libre(p, q) || pasos[q][p] !== LEJISIMOS) continue;
+          pasos[q][p] = pasos[y][x] + 1;
+          cola.push([p, q]);
+        }
+      }
+      return pasos;
+    });
+    this.proximaFruta = Math.min(1e9, ...Object.values(this.conFrutaEn).filter((p) => p > a.pasos));
+  }
+  percibir(a) {
+    return [a.hambre / 100, a.sed / 100, ...this.caminos.map((c) => Math.min(2, c[a.y][a.x] / 20))];
+  }
+  notas(a) {
+    let v = this.percibir(a);
+    this.capas.forEach(({ pesos, sesgos }, n) => {
+      v = pesos.map((fila, i) => fila.reduce((t, p, j) => t + p * v[j], sesgos[i]));   // peso x entrada + sesgo
+      if (n < this.capas.length - 1) v = v.map((z) => Math.max(0, z));                 // ReLU, menos en la última
+    });
+    return v;
+  }
+  // La red dice qué quiere; aquí se decide qué paso dar para conseguirlo
+  haciaDonde(a, intencion) {
+    if (intencion === DESCANSAR) return 4;
+    const c = this.caminos[intencion];
+    for (let i = 0; i < 4; i++) {
+      const x = a.x + ACCIONES[i][0], y = a.y + ACCIONES[i][1];
+      if (!this.libre(x, y)) continue;
+      if (c[y][x] < c[a.y][a.x] || (intencion === EXPLORAR && c[a.y][a.x] === 0 && !this.visto[y][x])) return i;
+    }
+    return null;                               // ya está donde quería, o no sabe ir
+  }
+}
+
 class Agente {
-  constructor(mapa, cerebro) {
-    Object.assign(this, { mapa, q: cerebro.q, reglas: cerebro.reglas, epsilon: cerebro.epsilon });
-    this.salidas = [];
-    mapa.forEach((f, y) => [...f].forEach((t, x) => { if (t === '.') this.salidas.push([x, y]); }));
+  constructor(mapa, cerebro, reglas) {
+    Object.assign(this, { mapa, cerebro, reglas });
     this.vida = 0;
     this.reiniciar();
   }
   reiniciar() {
-    [this.x, this.y] = this.salidas[Math.floor(Math.random() * this.salidas.length)];
+    [this.x, this.y] = orilla();
     this.antes = [this.x, this.y];        // de dónde viene, para dibujar el camino
     this.dir = [0, 1];
     this.hambre = this.sed = this.pasos = 0;
     this.muerte = null;
+    this.sentado = false;
     this.vida++;                          // generación
+    if (this.cerebro instanceof Mente) this.cerebro.nacer(this);
     this.nombre = nombreAlAzar();
   }
   nivel(v) {
     const n = this.reglas.niveles;
     return Math.min(n - 1, Math.floor(v * n / this.reglas.maximo));
   }
+  // Con la tabla devuelve un movimiento; con la red, una intención
   elegir() {
-    if (Math.random() < this.epsilon) return Math.floor(Math.random() * ACCIONES.length);
-    const v = this.q[`${this.x},${this.y},${this.nivel(this.hambre)},${this.nivel(this.sed)}`] || [0, 0, 0, 0, 0];
-    const mejores = [0, 1, 2, 3, 4].filter((a) => v[a] === Math.max(...v));
+    if (Math.random() < this.cerebro.epsilon) return Math.floor(Math.random() * ACCIONES.length);
+    const v = this.cerebro.notas(this);
+    const mejores = v.map((_, a) => a).filter((a) => v[a] === Math.max(...v));
     return mejores[Math.floor(Math.random() * mejores.length)];
   }
-  paso(accion = this.elegir()) {
-    const R = this.reglas, [dx, dy] = ACCIONES[accion];
+  paso(accion) {
+    const mente = this.cerebro instanceof Mente ? this.cerebro : null;
+    if (mente) {
+      // Con la tecla S, 4 es descansar
+      mente.intencion = accion === 4 ? DESCANSAR : this.elegir();
+      accion = mente.haciaDonde(this, mente.intencion);
+    } else if (accion === undefined) accion = this.elegir();
+
+    const R = this.reglas, [dx, dy] = accion === null ? [0, 0] : ACCIONES[accion];
     this.antes = [this.x, this.y];
     this.sentado = accion === 4;
-    if (!this.sentado) this.dir = [dx, dy];
+    if (dx || dy) this.dir = [dx, dy];
     if (!'~#'.includes(this.mapa[this.y + dy][this.x + dx])) { this.x += dx; this.y += dy; }
     this.pasos++;
     this.hambre += R.sube_hambre;
     this.sed += R.sube_sed;
+
     const t = this.mapa[this.y][this.x];
-    if (t === COMIDA) this.hambre = Math.max(0, this.hambre - R.quita_comer);
-    else if (t === AGUA) this.sed = Math.max(0, this.sed - R.quita_beber);
+    let repensar = false;
+    if (t === COMIDA && (!mente || (mente.intencion === COMER && mente.tieneFruta(this.x, this.y, this.pasos)))) {
+      this.hambre = Math.max(0, this.hambre - R.quita_comer);
+      if (mente) { mente.conFrutaEn[mente.arbusto(this.x, this.y)] = this.pasos + FRUTA_TARDA; repensar = true; }
+    } else if (t === AGUA && (!mente || mente.intencion === BEBER)) this.sed = Math.max(0, this.sed - R.quita_beber);
+    if (mente && (mente.mirar(this) || repensar || this.pasos >= mente.proximaFruta)) mente.pensarCaminos(this);
+
     if (this.hambre >= R.maximo) this.muerte = 'hambre';
     else if (this.sed >= R.maximo) this.muerte = 'sed';
   }
@@ -618,6 +842,7 @@ class Agente {
 const $ = (id) => document.getElementById(id);
 let agente = null, avance = 0, espera = 0;     // avance: parte del paso actual ya andada, de 0 a 1
 
+let datosTabla = null, datosRed = null;
 async function cargar() {
   const leer = async (ruta) => {
     const r = await fetch(ruta, { cache: 'no-store' });   // que no use un cerebro viejo
@@ -625,12 +850,15 @@ async function cargar() {
     return r.json();
   };
   try {
-    const [mapa, cerebro] = await Promise.all([leer('mapa.json'), leer('cerebro3d.json')]);
+    const [mapa, tabla] = await Promise.all([leer('mapa.json'), leer('cerebro3d.json')]);
     if (mapa.join() !== window.mapaFino.join())
       throw new Error('mapa.json no coincide con el relieve. Pulsa M para descargar el nuevo, ponlo en la carpeta 3d y vuelve a entrenar.');
-    agente = new Agente(mapa, cerebro);
+    datosTabla = tabla;
+    datosRed = await leer('vida.json').catch(() => null);
+    agente = new Agente(mapa, new TablaQ(tabla), tabla.reglas);
     window.agente = agente;                               // para curiosear desde la consola
     cuerpo.visible = true;
+    llegarNadando();
   } catch (e) {
     $('texto').textContent = location.protocol === 'file:'
       ? 'Para ver al agente, ejecuta «python -m http.server» en la carpeta del proyecto y abre localhost:8000/3d/'
@@ -654,15 +882,150 @@ addEventListener('keydown', (e) => {
   else if (tecla === '-') velocidad = Math.max(velocidad - 1, 0);
   else if (tecla === ' ') { pausado = !pausado; e.preventDefault(); }
   else if (tecla === 'f') seguir = !seguir;
-  else if (tecla === 'm') descargarMapa();
-  else if (tecla === 's' && agente) agente.paso(4);         // sentarlo a mano, para probar
+  else if (tecla === 'm' && numeroIsla === null) descargarMapa();
+  else if (tecla === 'n') cambiarIsla(1 + Math.floor(Math.random() * 99999));
+  else if (tecla === 's' && agente && !escenaActual) agente.paso(4);         // sentarlo a mano, para probar
 });
 
+// ---------------------------------------------------------------------------
+// NADAR Y CAMBIAR DE ISLA. Mientras hay una escena en marcha, el agente no
+// decide nada ni le suben el hambre y la sed.
+//   huye:   la isla se hunde y él nada mar adentro
+//   espera: sale la isla nueva
+//   llega:  nada hasta la orilla y empieza a vivir
+// ---------------------------------------------------------------------------
+const HONDO = 4.2, LEJOS = 5.7;      // cuánto se hunde la isla y dónde espera él
+let escenaActual = null, rumbo = Math.random() * Math.PI * 2, siguienteIsla = null;
+
+// Entra desde el mar en línea recta y se queda con la primera casilla de suelo
+function orilla() {
+  for (let intento = 0; intento < 400; intento++) {
+    if (intento) rumbo += 0.3 + Math.random() * 0.2;
+    for (let d = 26; d > 0; d -= 0.5) {
+      const i = Math.round(19.5 + Math.cos(rumbo) * d), j = Math.round(19.5 + Math.sin(rumbo) * d);
+      const t = (casillasFinas[j] && casillasFinas[j][i]) || MAR;
+      if (t === '.') return [i, j];
+      if (t !== MAR) break;
+    }
+  }
+}
+
+function empezarEscena(tipo, hasta, segundosMinimos) {
+  const desde = { x: cuerpo.position.x, z: cuerpo.position.z };
+  const lejos = Math.hypot(hasta.x - desde.x, hasta.z - desde.z);
+  escenaActual = { tipo, desde, hasta, t: 0, dura: Math.max(segundosMinimos, lejos / 1.3) };
+}
+const marAdentro = () => ({ x: Math.cos(rumbo) * LEJOS, z: Math.sin(rumbo) * LEJOS });
+
+function llegarNadando(desdeFuera = true) {
+  if (desdeFuera) { const p = marAdentro(); cuerpo.position.set(p.x, 0, p.z); }
+  empezarEscena('llega', { x: aMundo(aMapa(agente.x)), z: aMundo(aMapa(agente.y)) }, 1);
+}
+
+function cambiarIsla(numero) {
+  if (!agente || escenaActual || agente.muerte) return;
+  if (numero !== null && !datosRed) {
+    $('cual').textContent = 'Falta 3d/vida.json: ejecuta «python red/exportar.py»';
+    return;
+  }
+  siguienteIsla = numero;
+  rumbo = Math.atan2(cuerpo.position.z, cuerpo.position.x);
+  empezarEscena('huye', marAdentro(), 2.6);
+}
+$('nueva').addEventListener('click', (e) => { e.target.blur(); cambiarIsla(1 + Math.floor(Math.random() * 99999)); });
+$('original').addEventListener('click', (e) => { e.target.blur(); if (numeroIsla !== null) cambiarIsla(null); });
+
+function moverEscena(dt) {
+  const e = escenaActual;
+  e.t += dt;
+  const k = Math.min(1, e.t / e.dura);
+  const x = e.desde.x + (e.hasta.x - e.desde.x) * k, z = e.desde.z + (e.hasta.z - e.desde.z) * k;
+  if (e.tipo === 'huye') isla.position.y = -HONDO * suave(k);
+  if (e.tipo === 'espera') isla.position.y = -HONDO * (1 - suave(k));
+
+  // Pisa el suelo mientras asome; si no, flota
+  const suelo = Math.hypot(x, z) < 5.4 ? altura(x - aMundo(0), z - aMundo(0)) + isla.position.y : -1;
+  const nada = suelo < -0.03, seg = performance.now() / 1000;
+  cuerpo.position.set(x, nada ? -0.03 + 0.02 * Math.sin(seg * 5) : suelo, z);
+  const quieto = e.tipo === 'espera';
+  const mira = quieto ? Math.atan2(-x, -z) : Math.atan2(e.hasta.x - e.desde.x, e.hasta.z - e.desde.z);
+  const giro = mira - cuerpo.rotation.y;
+  cuerpo.rotation.y += Math.atan2(Math.sin(giro), Math.cos(giro)) * Math.min(1, dt * 8);
+  cuerpo.rotation.x = nada && !quieto ? 1.35 : 0;             // tumbado boca abajo
+  if (nada && quieto) cuerpo.position.y -= 0.2;               // flotando de pie, asoma medio cuerpo
+  piernas.forEach((p, i) => {
+    p.position.set(p.position.x, 0.06, 0);
+    p.rotation.x = 0.5 * Math.sin(seg * 12 + i * Math.PI);    // patalea
+  });
+  brazos.forEach((b, i) => { b.rotation.x = nada ? seg * 6 + i * Math.PI : 0; });   // braceo
+
+  $('texto').textContent = { huye: `${agente.nombre} se echa al agua`, espera: 'Algo sale del mar…', llega: `${agente.nombre} llega nadando` }[e.tipo];
+  if (k < 1) return;
+
+  if (e.tipo === 'huye') {
+    crearIsla(siguienteIsla);
+    isla.position.y = -HONDO;
+    agente.mapa = window.mapaFino;
+    agente.cerebro = numeroIsla === null ? new TablaQ(datosTabla) : new Mente(datosRed, agente.mapa);
+    [agente.x, agente.y] = orilla();
+    agente.antes = [agente.x, agente.y];
+    agente.hambre = agente.sed = agente.pasos = 0;            // empieza de cero, pero es el mismo
+    if (agente.cerebro instanceof Mente) agente.cerebro.nacer(agente);
+    empezarEscena('espera', { x, z }, 2.6);
+  } else if (e.tipo === 'espera') {
+    isla.position.y = 0;
+    llegarNadando(false);
+  } else {
+    escenaActual = null;
+    avance = 1;
+    cuerpo.rotation.x = 0;
+    brazos.forEach((b) => { b.rotation.x = 0; });
+  }
+}
+
+// Las frutas desaparecen al comerlas y vuelven a crecer en el último tramo
+function dibujarFrutas() {
+  const cuando = agente.cerebro instanceof Mente ? agente.cerebro.conFrutaEn : {};
+  for (const [arbusto, frutas] of Object.entries(FRUTAS)) {
+    const falta = (cuando[arbusto] || 0) - agente.pasos, t = THREE.MathUtils.clamp(1 - falta / 200, 0, 1);
+    for (const f of frutas) { f.visible = t > 0; f.scale.setScalar(t || 1); }
+  }
+}
+
+// El mapa que tiene en la cabeza: lo que nunca ha visto, a oscuras
+const lienzo = $('recuerdo').getContext('2d');
+const COLOR_RECUERDO = { '~': '#3f9fc0', '.': '#86a84f', '#': '#3d5f34', R: '#ffb52e', C: '#e0392f', A: '#8fe3fa' };
+function dibujarRecuerdo() {
+  const m = agente.cerebro;
+  $('mente').style.display = m instanceof Mente ? 'block' : 'none';
+  if (!(m instanceof Mente)) return;
+  for (let y = 0; y < FINA; y++) for (let x = 0; x < FINA; x++) {
+    const t = m.mapa[y][x];
+    lienzo.fillStyle = !m.visto[y][x] ? '#101c22'
+      : t === COMIDA && !m.tieneFruta(x, y, agente.pasos) ? '#7a5a4a' : COLOR_RECUERDO[t];
+    lienzo.fillRect(x, y, 1, 1);
+  }
+  lienzo.fillStyle = '#ffffff';
+  lienzo.fillRect(agente.x, agente.y, 1, 1);
+}
+
+let dibujado = '';
 function moverAgente(dt) {
   if (!agente) return;
+  const ahora = `${numeroIsla},${agente.vida},${agente.pasos},${agente.x}`;
+  if (ahora !== dibujado) { dibujado = ahora; dibujarFrutas(); dibujarRecuerdo(); }   // solo si ha cambiado algo
+  $('nueva').disabled = $('original').disabled = Boolean(escenaActual || agente.muerte);
+  $('cual').textContent = `${numeroIsla === null ? 'Isla original' : 'Isla nº ' + numeroIsla} · ${agente.cerebro.nombre}`;
+  for (const n of ['hambre', 'sed']) $(n).style.width = `${100 * agente[n] / agente.reglas.maximo}%`;
+  if (escenaActual) { if (!pausado) moverEscena(dt); return; }
   if (agente.muerte) {
     espera -= dt;
-    if (espera <= 0) { agente.reiniciar(); avance = 1; }
+    if (espera <= 0) {                                     // nace el siguiente, y llega por mar
+      rumbo = Math.random() * Math.PI * 2;
+      agente.reiniciar();
+      llegarNadando();
+      return;
+    }
   } else if (!pausado) {
     // Los pasos dependen del tiempo, no de los fotogramas (como en la v1)
     avance += dt * VELOCIDADES[velocidad];
@@ -690,7 +1053,6 @@ function moverAgente(dt) {
   $('texto').textContent = agente.muerte
     ? `${agente.nombre} muere de ${agente.muerte} tras ${agente.pasos} pasos`
     : `Generación ${agente.vida} · ${agente.pasos} pasos · ${pausado ? 'en pausa' : VELOCIDADES[velocidad] + '/s'}`;
-  for (const n of ['hambre', 'sed']) $(n).style.width = `${100 * agente[n] / agente.reglas.maximo}%`;
 }
 
 // El nombre flota sobre la cabeza: se calcula en qué punto de la pantalla cae
@@ -701,7 +1063,12 @@ function moverNombre() {
   encima.y += agente.muerte ? 0.25 : 0.55;
   encima.project(camara);                                  // de -1 a 1 en cada eje
   const e = $('nombre'), X = (encima.x + 1) / 2 * innerWidth, Y = (1 - encima.y) / 2 * innerHeight;
-  e.textContent = agente.nombre;
+  const quiere = agente.cerebro instanceof Mente && !escenaActual && !agente.muerte ? INTENCIONES[agente.cerebro.intencion] : '';
+  if (e.dataset.pone !== agente.nombre + quiere) {
+    e.dataset.pone = agente.nombre + quiere;
+    e.textContent = agente.nombre;
+    if (quiere) e.append(Object.assign(document.createElement('small'), { textContent: quiere }));
+  }
   e.style.display = 'block';
   e.style.transform = `translate(${X}px, ${Y}px) translate(-50%, -100%)`;
 }
@@ -725,10 +1092,6 @@ function ajustar() {
 }
 addEventListener('resize', ajustar);
 ajustar();
-
-// Comprobación: ninguna casilla de tierra bajo el agua y ninguna de mar fuera
-for (let y = 0; y < N; y++) for (let x = 0; x < N; x++)
-  if ((tipo(x, y) !== MAR) !== (altura(x, y) > 0.05)) console.error(`Casilla (${x}, ${y}) mal: altura ${altura(x, y)}`);
 
 const reloj = new THREE.Timer();
 render.setAnimationLoop((ms) => {
