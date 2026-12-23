@@ -54,7 +54,16 @@ class Agente:
         Devuelve True si ha visto algo nuevo."""
         nuevo = False
         # TE TOCA A TI
-
+        for dy in range(-VISTA, VISTA + 1):
+            for dx in range(-VISTA, VISTA + 1):
+                x, y = self.x + dx, self.y + dy
+                if dx * dx + dy * dy > VISTA * VISTA + 1:
+                    continue                      # demasiado lejos
+                if x < 0 or y < 0 or x >= LADO or y >= LADO:
+                    continue                      # fuera del mapa
+                if not self.visto[y][x]:          # si no la había visto...
+                    self.visto[y][x] = True       # ...la apunta
+                    nuevo = True                  # ...y avisa de que hay algo nuevo
         return nuevo
 
     def tiene_fruta(self, x, y):

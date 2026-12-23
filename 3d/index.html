@@ -23,6 +23,10 @@
   #mente canvas { display: block; width: 140px; margin-top: 4px; image-rendering: pixelated; border-radius: 4px; }
   #mente span { font-size: 12px; opacity: 0.8; }
   #nombre small { display: block; text-align: center; font-weight: 400; font-size: 12px; }
+  #mandos { display: none; gap: 6px; margin-top: 10px; }
+  #mandos button { flex: 1; min-height: 44px; border: 0; border-radius: 6px; background: #ffffff2e;
+                   color: inherit; font: 600 14px/1 system-ui, sans-serif; }
+  #mandos button.activo { background: #ff9a3d; color: #17323d; }
   #cual { opacity: 0.8; font-size: 12px; }
   #panel { position: fixed; left: 16px; bottom: 16px; width: 230px; padding: 12px 14px;
            border-radius: 8px; background: #4a5b62dc; color: #f2f6f4;
@@ -32,6 +36,20 @@
   #panel .barra div { height: 100%; width: 0; }
   #hambre { background: #ee9a4d; }
   #sed { background: #5cb8ee; }
+  /* Móvil: sin teclado, salen los mandos y sobra la ayuda */
+  @media (pointer: coarse), (max-width: 640px) {
+    #ayuda { display: none; }
+    #mandos { display: flex; }
+    #botones button { min-height: 44px; }
+  }
+  @media (max-width: 640px) {
+    #panel { left: 10px; right: 10px; bottom: 10px; width: auto; }
+    #texto, #cual, #panel .fila { margin-right: 98px; }
+    #texto, #cual { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #mente { position: absolute; right: 14px; top: 12px; margin: 0; }
+    #mente span { display: none; }
+    #mente canvas { width: 86px; margin: 0; }
+  }
 </style>
 </head>
 <body>
@@ -47,6 +65,12 @@
   <div id="cual"></div>
   <div class="fila"><span>Hambre</span><div class="barra"><div id="hambre"></div></div></div>
   <div class="fila"><span>Sed</span><div class="barra"><div id="sed"></div></div></div>
+  <div id="mandos">
+    <button id="menos" aria-label="Más lento">−</button>
+    <button id="mas" aria-label="Más rápido">+</button>
+    <button id="pausa">Pausa</button>
+    <button id="seguir">Seguir</button>
+  </div>
   <div id="mente"><span>Lo que recuerda de la isla</span><canvas id="recuerdo" width="40" height="40"></canvas></div>
 </div>
 
@@ -935,6 +959,15 @@ function cambiarIsla(numero) {
 $('nueva').addEventListener('click', (e) => { e.target.blur(); cambiarIsla(1 + Math.floor(Math.random() * 99999)); });
 $('original').addEventListener('click', (e) => { e.target.blur(); if (numeroIsla !== null) cambiarIsla(null); });
 
+// Los mandos hacen lo mismo que las teclas
+for (const [id, tecla] of [['menos', '-'], ['mas', '+'], ['pausa', ' '], ['seguir', 'f']])
+  $(id).addEventListener('click', (e) => {
+    e.target.blur();
+    dispatchEvent(new KeyboardEvent('keydown', { key: tecla }));
+    $('pausa').classList.toggle('activo', pausado);
+    $('seguir').classList.toggle('activo', seguir);
+  });
+
 function moverEscena(dt) {
   const e = escenaActual;
   e.t += dt;
@@ -1087,6 +1120,9 @@ function ajustar() {
   camara.aspect = innerWidth / innerHeight;
   // En pantallas estrechas abre el ángulo para que quepa la isla entera
   camara.fov = camara.aspect < 1 ? Math.min(75, 35 / camara.aspect) : 35;
+  // En el móvil sube la isla, para que no la tape el panel
+  if (innerWidth <= 640) camara.setViewOffset(innerWidth, innerHeight, 0, innerHeight * 0.1, innerWidth, innerHeight);
+  else camara.clearViewOffset();
   camara.updateProjectionMatrix();
   render.setSize(innerWidth, innerHeight);
 }
